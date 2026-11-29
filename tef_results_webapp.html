@@ -1207,7 +1207,7 @@ function safeEncodePath(p) {
   return p.split('/').map(segment => encodeURIComponent(segment)).join('/');
 }
 
-function init() {
+async function init() {
   populateYearSelector();
   const cfgList = window.TEF_YEARS_CONFIG || [];
   const requestedYear = new URLSearchParams(window.location.search).get('year');
@@ -1217,7 +1217,7 @@ function init() {
   const defaultYear = defaultCfg ? defaultCfg.year : '2567';
   const yearSel = document.getElementById('yearSel');
   if (yearSel) yearSel.value = defaultYear;
-  onYearChange(defaultYear);
+  await onYearChange(defaultYear);
   const athlete = new URLSearchParams(window.location.search).get('athlete');
   if (athlete && defaultCfg?.status === 'available') {
     document.getElementById('globalSearchInput').value = athlete;
@@ -1242,9 +1242,24 @@ function populateYearSelector() {
 // Switch the whole page to a given year. "available" years render exactly
 // like the original single-year app; years with no data yet show a clear
 // "ยังไม่มีข้อมูล / Coming soon" state instead of any fabricated results.
-function onYearChange(year) {
-  CUR_YEAR = year;
+async function onYearChange(year) {
   const cfg = (window.TEF_YEARS_CONFIG || []).find(y => y.year === year);
+  if (cfg?.status === 'available' && cfg.dataKey !== 'legacy') {
+    try {
+      // A fresh JSON request avoids the ten-minute browser/CDN cache on the
+      // generated year script after an admin publishes another result.
+      const response = await fetch(`tef_master_data_${cfg.dataKey}.json?v=${Date.now()}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!Array.isArray(data.events)) throw new Error('Invalid results data');
+      window.TEF_DATA_BY_YEAR = window.TEF_DATA_BY_YEAR || {};
+      window.TEF_DATA_BY_YEAR[cfg.dataKey] = data;
+    } catch (error) {
+      console.warn('Using locally loaded results data:', error);
+    }
+  }
+  if (document.getElementById('yearSel').value !== year) return;
+  CUR_YEAR = year;
   const statsBar = document.getElementById('statsBar');
   const noDataSection = document.getElementById('sectionNoData');
   const modeSwitchEl = document.querySelector('.mode-switch');
@@ -2723,8 +2738,8 @@ function initResponsiveLayout() {
 
 window.addEventListener('resize', initResponsiveLayout);
 
-window.addEventListener('DOMContentLoaded', function() {
-  init();
+window.addEventListener('DOMContentLoaded', async function() {
+  await init();
   initResponsiveLayout();
   setupImageMagnifier();
 });
