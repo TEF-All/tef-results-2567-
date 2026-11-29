@@ -124,6 +124,7 @@ label input:focus, label select:focus { outline: 3px solid rgba(23, 108, 76, 0.1
 
 .pdf-setup { margin-top: 16px; }
 .pdf-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.pdf-toolbar[hidden] { display: none; }
 .page-field { display: flex; align-items: center; gap: 6px; margin: 0; }
 .page-field input { width: 72px; min-height: 36px; margin: 0; padding: 5px 8px; }
 .pdf-stage {
