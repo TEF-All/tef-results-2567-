@@ -1,42 +1,30 @@
-// TEF Admin Import System — frontend logic.
-//
-// Loaded as a module from index.html. Talks only to:
-//   - Firebase Auth (Google sign-in)
-//   - Firestore (admin_users allowlist check, drafts collection)
-//   - Storage (PDF upload)
-//   - Cloud Functions (extractDraft, publishYear — both callable)
-// It never talks to GitHub directly; only the publishYear Cloud Function
-// (running with a server-side secret) does that. See functions/src/.
+// TEF Results Admin — manual metadata + PDF evidence workflow.
+// No OCR, text extraction, or automatic result-table parsing is performed.
 
-// Pinned SDK version — bump deliberately, not silently, when upgrading.
-const SDK_VERSION = '10.13.2';
-const base = `https://www.gstatic.com/firebasejs/${SDK_VERSION}`;
+const FIREBASE_SDK_VERSION = '10.13.2';
+const firebaseBase = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
 
-const { initializeApp } = await import(`${base}/firebase-app.js`);
+const { initializeApp } = await import(`${firebaseBase}/firebase-app.js`);
 const {
   getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged,
-} = await import(`${base}/firebase-auth.js`);
+} = await import(`${firebaseBase}/firebase-auth.js`);
 const {
   getFirestore, doc, getDoc, setDoc, collection, query, orderBy, limit,
   onSnapshot, updateDoc, serverTimestamp,
-} = await import(`${base}/firebase-firestore.js`);
-const { getStorage, ref, uploadBytes } = await import(`${base}/firebase-storage.js`);
-const { getFunctions, httpsCallable } = await import(`${base}/firebase-functions.js`);
+} = await import(`${firebaseBase}/firebase-firestore.js`);
+const {
+  getStorage, ref, uploadBytes, getDownloadURL,
+} = await import(`${firebaseBase}/firebase-storage.js`);
+const { getFunctions, httpsCallable } = await import(`${firebaseBase}/firebase-functions.js`);
 
-// Firebase Hosting serves this reserved endpoint with the current project's
-// public web-app config automatically — nothing to hardcode here, and
-// nothing secret in it either (it's a client identifier, not a credential).
-const firebaseConfig = await fetch('/__/firebase/init.json').then((r) => r.json());
+const firebaseConfig = await fetch('/__/firebase/init.json').then((response) => response.json());
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
-const functions = getFunctions(app, 'asia-southeast1'); // must match setGlobalOptions region in functions/index.js
-
-const extractDraftFn = httpsCallable(functions, 'extractDraft');
+const functions = getFunctions(app, 'asia-southeast1');
 const publishYearFn = httpsCallable(functions, 'publishYear');
 
-// ---- DOM refs ----
 const $ = (id) => document.getElementById(id);
 const viewSignedOut = $('viewSignedOut');
 const viewNotAllowed = $('viewNotAllowed');
@@ -47,18 +35,50 @@ let currentUser = null;
 let currentDraftId = null;
 let currentDraftUnsub = null;
 let draftListUnsub = null;
+let pdfjsLib = null;
+let pdfDocument = null;
+let pdfFile = null;
+let renderSequence = 0;
+let highlightBox = null;
+let dragStart = null;
 
 function showOnly(view) {
-  [viewSignedOut, viewNotAllowed, viewMain].forEach((v) => (v.style.display = v === view ? 'block' : 'none'));
+  [viewSignedOut, viewNotAllowed, viewMain].forEach((candidate) => {
+    candidate.style.display = candidate === view ? 'block' : 'none';
+  });
 }
 
-// ---- Auth ----
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[character]));
+}
+
+function setStatus(message, kind = '') {
+  const element = $('uploadStatus');
+  element.textContent = message;
+  element.className = `status-message ${kind}`.trim();
+}
+
+function statusLabel(status) {
+  return ({
+    uploading: 'กำลังอัปโหลด',
+    ready_for_review: 'รอตรวจทาน',
+    publishing: 'กำลังเผยแพร่',
+    published: 'เผยแพร่แล้ว',
+    error: 'มีข้อผิดพลาด',
+    uploaded: 'ข้อมูลเดิม',
+    processing: 'ข้อมูลเดิม',
+  })[status] || status || 'ไม่ทราบสถานะ';
+}
+
 $('btnSignIn').addEventListener('click', () => signInWithPopup(auth, new GoogleAuthProvider()));
 $('btnSignOut2').addEventListener('click', () => signOut(auth));
 
 onAuthStateChanged(auth, async (user) => {
   currentUser = user;
   if (!user) {
+    if (draftListUnsub) draftListUnsub();
     showOnly(viewSignedOut);
     userBox.innerHTML = '';
     return;
@@ -71,189 +91,382 @@ onAuthStateChanged(auth, async (user) => {
     return;
   }
 
-  userBox.innerHTML = `<span>${user.displayName || user.email}</span><button id="btnSignOut" class="btn">ออกจากระบบ</button>`;
+  userBox.innerHTML = `<span>${escapeHtml(user.displayName || user.email)}</span><button id="btnSignOut" class="btn">ออกจากระบบ</button>`;
   $('btnSignOut').addEventListener('click', () => signOut(auth));
   showOnly(viewMain);
   watchDraftList();
 });
 
-// ---- Upload + scan ----
-$('uploadForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const year = $('fYear').value;
-  const discipline = $('fDiscipline').value;
-  const eventName = $('fEventName').value.trim();
-  const eventDate = $('fEventDate').value || null;
-  const file = $('fFile').files[0];
-  if (!file) return;
+async function loadPdfJs() {
+  if (pdfjsLib) return pdfjsLib;
+  const version = '4.10.38';
+  pdfjsLib = await import(`https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${version}/pdf.min.mjs`);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${version}/pdf.worker.min.mjs`;
+  return pdfjsLib;
+}
 
-  const btn = $('btnUpload');
-  btn.disabled = true;
-  const statusEl = $('uploadStatus');
+$('fFile').addEventListener('change', async () => {
+  const file = $('fFile').files[0];
+  pdfDocument = null;
+  pdfFile = null;
+  clearHighlight();
+  $('pdfSetup').hidden = true;
+
+  if (!file) return;
+  if (file.size > 25 * 1024 * 1024) {
+    setStatus('ไฟล์ใหญ่เกิน 25 MB กรุณาเลือกไฟล์ใหม่', 'error');
+    $('fFile').value = '';
+    return;
+  }
+  if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+    setStatus('รองรับเฉพาะไฟล์ PDF เท่านั้น', 'error');
+    $('fFile').value = '';
+    return;
+  }
 
   try {
-    statusEl.textContent = 'กำลังสร้าง draft...';
-    const draftId = crypto.randomUUID();
-    const storagePath = `uploads/${draftId}/${file.name}`;
-
-    await setDoc(doc(db, 'drafts', draftId), {
-      year,
-      discipline,
-      event_name: eventName,
-      event_date: eventDate,
-      source_file: file.name,
-      storage_path: storagePath,
-      status: 'uploaded',
-      created_by: currentUser.uid,
-      created_at: serverTimestamp(),
-      entries: [],
-    });
-
-    statusEl.textContent = 'กำลังอัปโหลดไฟล์ PDF...';
-    await uploadBytes(ref(storage, storagePath), file, { contentType: 'application/pdf' });
-
-    statusEl.textContent = 'กำลังสแกน/แกะข้อมูล (OCR) — อาจใช้เวลาถึง 1 นาทีสำหรับไฟล์ที่เป็นภาพสแกน...';
-    const result = await extractDraftFn({ draftId });
-    statusEl.textContent = `เสร็จแล้ว: พบ ${result.data.totalEntries} รายการ (ต้องตรวจทาน ${result.data.needsReviewCount} รายการ) — แหล่งที่มา: ${result.data.extractionSource === 'text_layer' ? 'text layer ของ PDF' : 'Vision OCR'}`;
-
-    $('uploadForm').reset();
-    openDraft(draftId);
-  } catch (err) {
-    statusEl.textContent = `เกิดข้อผิดพลาด: ${err.message || err}`;
-  } finally {
-    btn.disabled = false;
+    setStatus('กำลังเปิดตัวอย่าง PDF...');
+    const library = await loadPdfJs();
+    const bytes = await file.arrayBuffer();
+    pdfDocument = await library.getDocument({ data: bytes }).promise;
+    pdfFile = file;
+    $('fSourcePage').max = String(pdfDocument.numPages);
+    $('fSourcePage').value = '1';
+    $('pageTotal').textContent = `/ ${pdfDocument.numPages}`;
+    $('pdfSetup').hidden = false;
+    await renderPdfPage(1);
+    setStatus('เปิด PDF แล้ว กรุณาลากกรอบบนชื่อนักกีฬา');
+  } catch (error) {
+    setStatus(`เปิด PDF ไม่สำเร็จ: ${error.message || error}`, 'error');
+    $('fFile').value = '';
   }
 });
 
-// ---- Draft list ----
-function watchDraftList() {
-  if (draftListUnsub) draftListUnsub();
-  const q = query(collection(db, 'drafts'), orderBy('created_at', 'desc'), limit(30));
-  draftListUnsub = onSnapshot(q, (snap) => {
-    const list = $('draftList');
-    list.innerHTML = '';
-    snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      const li = document.createElement('li');
-      li.className = docSnap.id === currentDraftId ? 'active' : '';
-      li.innerHTML = `<span>${escapeHtml(d.event_name || '(ไม่มีชื่อ)')} <span class="muted">· ${d.year} · ${d.discipline}</span></span>
-        <span class="status-badge ${d.status}">${d.status}</span>`;
-      li.addEventListener('click', () => openDraft(docSnap.id));
-      list.appendChild(li);
-    });
+async function renderPdfPage(requestedPage) {
+  if (!pdfDocument) return;
+  const pageNumber = Math.max(1, Math.min(pdfDocument.numPages, Number(requestedPage) || 1));
+  $('fSourcePage').value = String(pageNumber);
+  const sequence = ++renderSequence;
+  const page = await pdfDocument.getPage(pageNumber);
+  const naturalViewport = page.getViewport({ scale: 1 });
+  const scale = Math.min(1.75, 980 / naturalViewport.width);
+  const viewport = page.getViewport({ scale });
+  const canvas = $('pdfCanvas');
+  const context = canvas.getContext('2d', { alpha: false });
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  await page.render({ canvasContext: context, viewport }).promise;
+  if (sequence !== renderSequence) return;
+  clearHighlight();
+  updatePageButtons();
+}
+
+function updatePageButtons() {
+  const page = Number($('fSourcePage').value) || 1;
+  $('btnPrevPage').disabled = !pdfDocument || page <= 1;
+  $('btnNextPage').disabled = !pdfDocument || page >= pdfDocument.numPages;
+}
+
+$('btnPrevPage').addEventListener('click', () => renderPdfPage(Number($('fSourcePage').value) - 1));
+$('btnNextPage').addEventListener('click', () => renderPdfPage(Number($('fSourcePage').value) + 1));
+$('fSourcePage').addEventListener('change', () => renderPdfPage($('fSourcePage').value));
+$('btnClearHighlight').addEventListener('click', clearHighlight);
+
+function pointOnCanvas(event) {
+  const canvas = $('pdfCanvas');
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(rect.width, event.clientX - rect.left)),
+    y: Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+$('pdfStage').addEventListener('pointerdown', (event) => {
+  if (!pdfDocument || event.button !== 0) return;
+  event.preventDefault();
+  dragStart = pointOnCanvas(event);
+  $('pdfStage').setPointerCapture(event.pointerId);
+  updateHighlightFromDrag(dragStart, dragStart);
+});
+
+$('pdfStage').addEventListener('pointermove', (event) => {
+  if (!dragStart) return;
+  updateHighlightFromDrag(dragStart, pointOnCanvas(event));
+});
+
+function finishHighlight(event) {
+  if (!dragStart) return;
+  updateHighlightFromDrag(dragStart, pointOnCanvas(event));
+  dragStart = null;
+  if (!highlightBox || highlightBox.width < 0.01 || highlightBox.height < 0.005) {
+    clearHighlight();
+  }
+}
+
+$('pdfStage').addEventListener('pointerup', finishHighlight);
+$('pdfStage').addEventListener('pointercancel', () => {
+  dragStart = null;
+});
+
+function updateHighlightFromDrag(start, end) {
+  const x = Math.min(start.x, end.x) / start.width;
+  const y = Math.min(start.y, end.y) / start.height;
+  const width = Math.abs(end.x - start.x) / start.width;
+  const height = Math.abs(end.y - start.y) / start.height;
+  highlightBox = { x, y, width, height };
+  paintHighlight($('highlightBox'), highlightBox);
+  $('highlightStatus').textContent = width >= 0.01 && height >= 0.005
+    ? 'บันทึกตำแหน่งไฮไลต์แล้ว'
+    : 'ลากกรอบให้กว้างและสูงกว่านี้อีกเล็กน้อย';
+  $('highlightStatus').classList.toggle('ready', width >= 0.01 && height >= 0.005);
+}
+
+function paintHighlight(element, box) {
+  if (!box) {
+    element.hidden = true;
+    return;
+  }
+  element.hidden = false;
+  element.style.left = `${box.x * 100}%`;
+  element.style.top = `${box.y * 100}%`;
+  element.style.width = `${box.width * 100}%`;
+  element.style.height = `${box.height * 100}%`;
+}
+
+function clearHighlight() {
+  highlightBox = null;
+  paintHighlight($('highlightBox'), null);
+  $('highlightStatus').textContent = 'ยังไม่ได้กำหนดตำแหน่งไฮไลต์';
+  $('highlightStatus').classList.remove('ready');
+}
+
+function canvasToJpeg(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('สร้างภาพตัวอย่างจากหน้า PDF ไม่สำเร็จ'));
+    }, 'image/jpeg', 0.9);
   });
 }
 
-function escapeHtml(str) {
-  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+$('uploadForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!currentUser) return;
+  if (!pdfDocument || !pdfFile) {
+    setStatus('กรุณาเลือกและเปิดไฟล์ PDF ก่อน', 'error');
+    return;
+  }
+  if (!highlightBox || highlightBox.width < 0.01 || highlightBox.height < 0.005) {
+    setStatus('กรุณาลากกรอบบนชื่อนักกีฬาในหน้า PDF ก่อนบันทึก', 'error');
+    return;
+  }
+
+  const button = $('btnUpload');
+  button.disabled = true;
+  const draftId = crypto.randomUUID();
+  const pageNumber = Number($('fSourcePage').value);
+  const storagePath = `uploads/${draftId}/source.pdf`;
+  const previewStoragePath = `uploads/${draftId}/page-${pageNumber}.jpg`;
+
+  try {
+    setStatus('กำลังเตรียมภาพหน้าหลักฐาน...');
+    const previewBlob = await canvasToJpeg($('pdfCanvas'));
+
+    await setDoc(doc(db, 'drafts', draftId), {
+      workflow: 'manual_pdf_evidence',
+      year: $('fYear').value,
+      discipline: $('fDiscipline').value,
+      event_name: $('fEventName').value.trim(),
+      class_name: $('fClassName').value.trim(),
+      event_date: $('fEventDate').value || null,
+      source_file: pdfFile.name,
+      source_page: pageNumber,
+      storage_path: storagePath,
+      preview_storage_path: previewStoragePath,
+      highlight_box: highlightBox,
+      status: 'uploading',
+      created_by: currentUser.uid,
+      created_at: serverTimestamp(),
+      entries: [buildManualEntry(pageNumber)],
+    });
+
+    setStatus('กำลังอัปโหลด PDF และภาพหน้าหลักฐาน...');
+    await Promise.all([
+      uploadBytes(ref(storage, storagePath), pdfFile, { contentType: 'application/pdf' }),
+      uploadBytes(ref(storage, previewStoragePath), previewBlob, { contentType: 'image/jpeg' }),
+    ]);
+
+    await updateDoc(doc(db, 'drafts', draftId), {
+      status: 'ready_for_review',
+      uploaded_at: serverTimestamp(),
+      error: null,
+    });
+
+    setStatus('บันทึกสำเร็จ กรุณาตรวจตัวอย่างด้านล่างก่อนเผยแพร่', 'success');
+    $('uploadForm').reset();
+    $('fYear').value = '2569';
+    $('pdfSetup').hidden = true;
+    pdfDocument = null;
+    pdfFile = null;
+    clearHighlight();
+    openDraft(draftId);
+  } catch (error) {
+    setStatus(`บันทึกไม่สำเร็จ: ${error.message || error}`, 'error');
+    try {
+      await updateDoc(doc(db, 'drafts', draftId), {
+        status: 'error', error: String(error.message || error),
+      });
+    } catch (_) {
+      // The draft may not have been created yet.
+    }
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function buildManualEntry(pageNumber) {
+  const display = $('fResult').value.trim() || null;
+  return {
+    rank: Number($('fRank').value),
+    bib: $('fBib').value.trim() || null,
+    athlete: $('fAthlete').value.trim(),
+    name_as_printed: $('fAthlete').value.trim(),
+    horse: $('fHorse').value.trim() || null,
+    club: $('fClub').value.trim() || null,
+    discipline: $('fDiscipline').value,
+    status: null,
+    r1_score: display,
+    score_display: display,
+    official_value: { display },
+    source_file: pdfFile.name,
+    source_page: pageNumber,
+    source_highlight: { page: pageNumber, ...highlightBox },
+    needs_review: false,
+    review_status: 'manually_entered',
+  };
 }
 
-// ---- Review panel for one draft ----
+function watchDraftList() {
+  if (draftListUnsub) draftListUnsub();
+  const draftsQuery = query(collection(db, 'drafts'), orderBy('created_at', 'desc'), limit(40));
+  draftListUnsub = onSnapshot(draftsQuery, (snapshot) => {
+    const list = $('draftList');
+    list.innerHTML = '';
+    snapshot.forEach((draftSnapshot) => {
+      const draft = draftSnapshot.data();
+      const entry = Array.isArray(draft.entries) ? draft.entries[0] : null;
+      const item = document.createElement('li');
+      item.className = draftSnapshot.id === currentDraftId ? 'active' : '';
+      item.innerHTML = `
+        <div><strong>${escapeHtml(entry?.athlete || draft.event_name || '(ไม่มีชื่อ)')}</strong>
+        <span>${escapeHtml(draft.event_name || '')} · ${escapeHtml(draft.class_name || draft.discipline || '')}</span></div>
+        <span class="status-badge ${escapeHtml(draft.status)}">${escapeHtml(statusLabel(draft.status))}</span>`;
+      item.addEventListener('click', () => openDraft(draftSnapshot.id));
+      list.appendChild(item);
+    });
+    if (!list.children.length) {
+      list.innerHTML = '<li class="empty-list">ยังไม่มีรายการที่บันทึก</li>';
+    }
+  });
+}
+
 function openDraft(draftId) {
   currentDraftId = draftId;
   if (currentDraftUnsub) currentDraftUnsub();
-
   $('reviewPanel').style.display = 'block';
-  currentDraftUnsub = onSnapshot(doc(db, 'drafts', draftId), (snap) => {
-    if (!snap.exists()) return;
-    renderReview(draftId, snap.data());
+  $('reviewPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  currentDraftUnsub = onSnapshot(doc(db, 'drafts', draftId), (snapshot) => {
+    if (snapshot.exists()) renderReview(draftId, snapshot.data());
   });
 }
 
-function renderReview(draftId, draft) {
-  $('reviewTitle').textContent = `ตรวจทานผล: ${draft.event_name || '(ไม่มีชื่อ)'}`;
-  $('reviewMeta').textContent =
-    `ปี ${draft.year} · ${draft.discipline} · สถานะ: ${draft.status}` +
-    (draft.extraction_source ? ` · แกะข้อมูลด้วย: ${draft.extraction_source === 'text_layer' ? 'text layer' : 'Vision OCR'}` : '') +
-    (draft.error ? ` · ❌ ${draft.error}` : '');
-
-  const entries = Array.isArray(draft.entries) ? draft.entries : [];
-  const tbody = $('entriesBody');
-  tbody.innerHTML = '';
-
-  entries.forEach((entry, idx) => {
-    const tr = document.createElement('tr');
-    if (entry.needs_review) tr.className = 'needs-review';
-    tr.innerHTML = `
-      <td class="warn-icon">${entry.needs_review ? '⚠' : ''}</td>
-      <td><input type="number" data-field="rank" value="${entry.rank ?? ''}" /></td>
-      <td><input type="text" data-field="bib" value="${escapeHtml(entry.bib ?? '')}" /></td>
-      <td><input type="text" data-field="athlete" value="${escapeHtml(entry.athlete ?? '')}" /></td>
-      <td><input type="text" data-field="horse" value="${escapeHtml(entry.horse ?? '')}" /></td>
-      <td><input type="text" data-field="club" value="${escapeHtml(entry.club ?? '')}" /></td>
-      <td><input type="text" data-field="display" value="${escapeHtml(entry.official_value?.display ?? '')}" /></td>
-      <td style="text-align:center;"><input type="checkbox" data-field="reviewed" ${entry.needs_review ? '' : 'checked'} /></td>
-    `;
-    tr.dataset.index = idx;
-    tbody.appendChild(tr);
-  });
-
-  const allReviewed = entries.length > 0 && entries.every((e) => !e.needs_review);
-  $('btnConfirmImport').disabled = !allReviewed;
-  $('btnConfirmImport').title = allReviewed ? '' : 'ยังมีรายการที่ต้องตรวจทานก่อน (⚠)';
+async function renderReview(draftId, draft) {
+  const entry = Array.isArray(draft.entries) ? draft.entries[0] || {} : {};
+  $('reviewTitle').textContent = entry.athlete || draft.event_name || '(ไม่มีชื่อ)';
+  $('reviewMeta').textContent = `ปี ${draft.year || '-'} · หน้า ${entry.source_page || draft.source_page || '-'} · ${statusLabel(draft.status)}`;
+  $('rEventName').value = draft.event_name || '';
+  $('rClassName').value = draft.class_name || draft.event_name || '';
+  $('rDiscipline').value = draft.discipline || entry.discipline || 'Jumping';
+  $('rAthlete').value = entry.athlete || '';
+  $('rRank').value = entry.rank ?? '';
+  $('rResult').value = entry.official_value?.display || entry.score_display || entry.r1_score || '';
 
   $('btnSaveEdits').onclick = () => saveEdits(draftId);
-  $('btnRescan').onclick = () => rescan(draftId);
   $('btnConfirmImport').onclick = () => confirmImport(draftId);
-}
+  const locked = draft.status === 'published' || draft.status === 'publishing';
+  $('btnSaveEdits').disabled = locked;
+  $('btnConfirmImport').disabled = draft.status !== 'ready_for_review';
+  $('btnConfirmImport').textContent = draft.status === 'published' ? 'เผยแพร่แล้ว' : 'เผยแพร่ไปหน้าค้นหา';
 
-function readEntriesFromTable() {
-  const rows = [...$('entriesBody').querySelectorAll('tr')];
-  return rows.map((tr) => {
-    const get = (field) => tr.querySelector(`[data-field="${field}"]`);
-    const reviewed = get('reviewed').checked;
-    return {
-      rank: get('rank').value ? Number(get('rank').value) : null,
-      bib: get('bib').value || null,
-      athlete: get('athlete').value || null,
-      horse: get('horse').value || null,
-      club: get('club').value || null,
-      display: get('display').value || null,
-      reviewed,
-    };
-  });
+  const evidence = $('reviewEvidence');
+  const note = $('reviewEvidenceNote');
+  evidence.hidden = true;
+  note.textContent = '';
+  if (!draft.preview_storage_path) {
+    note.textContent = 'รายการเดิมนี้ไม่มีภาพหน้าหลักฐานที่บันทึกจาก PDF';
+    return;
+  }
+
+  try {
+    const imageUrl = await getDownloadURL(ref(storage, draft.preview_storage_path));
+    if (currentDraftId !== draftId) return;
+    const image = $('reviewImage');
+    image.src = imageUrl;
+    $('reviewHighlightName').textContent = entry.athlete || 'ชื่อนักกีฬา';
+    const box = entry.source_highlight || draft.highlight_box;
+    paintHighlight($('reviewHighlight'), box);
+    evidence.hidden = false;
+    note.textContent = box ? 'กรอบสีเหลืองนี้จะปรากฏในหน้าค้นหาและงานพิมพ์' : 'ยังไม่มีตำแหน่งไฮไลต์สำหรับรายการนี้';
+  } catch (error) {
+    note.textContent = `เปิดภาพหลักฐานไม่สำเร็จ: ${error.message || error}`;
+  }
 }
 
 async function saveEdits(draftId) {
-  const snap = await getDoc(doc(db, 'drafts', draftId));
-  const draft = snap.data();
-  const edits = readEntriesFromTable();
-  const merged = draft.entries.map((entry, idx) => {
-    const e = edits[idx];
-    if (!e) return entry;
-    return {
-      ...entry,
-      rank: e.rank,
-      bib: e.bib,
-      athlete: e.athlete,
-      name_as_printed: entry.name_as_printed ?? e.athlete,
-      horse: e.horse,
-      club: e.club,
-      official_value: { ...entry.official_value, display: e.display },
-      needs_review: !e.reviewed,
-      review_status: e.reviewed ? 'reviewed' : 'pending',
-    };
+  const snapshot = await getDoc(doc(db, 'drafts', draftId));
+  if (!snapshot.exists()) return;
+  const draft = snapshot.data();
+  const entries = Array.isArray(draft.entries) ? [...draft.entries] : [];
+  const current = entries[0] || {};
+  const display = $('rResult').value.trim() || null;
+  entries[0] = {
+    ...current,
+    athlete: $('rAthlete').value.trim(),
+    name_as_printed: $('rAthlete').value.trim(),
+    rank: Number($('rRank').value),
+    discipline: $('rDiscipline').value,
+    r1_score: display,
+    score_display: display,
+    official_value: { ...(current.official_value || {}), display },
+    needs_review: false,
+    review_status: 'manually_entered',
+  };
+  await updateDoc(doc(db, 'drafts', draftId), {
+    event_name: $('rEventName').value.trim(),
+    class_name: $('rClassName').value.trim(),
+    discipline: $('rDiscipline').value,
+    entries,
+    edited_at: serverTimestamp(),
   });
-  await updateDoc(doc(db, 'drafts', draftId), { entries: merged });
-}
-
-async function rescan(draftId) {
-  await extractDraftFn({ draftId });
 }
 
 async function confirmImport(draftId) {
-  // Always save whatever is currently in the table first, so Confirm never
-  // publishes stale/unsaved edits.
-  await saveEdits(draftId);
-  const btn = $('btnConfirmImport');
-  btn.disabled = true;
-  btn.textContent = 'กำลังเผยแพร่...';
+  const button = $('btnConfirmImport');
+  button.disabled = true;
+  button.textContent = 'กำลังเผยแพร่...';
   try {
+    await saveEdits(draftId);
+    await updateDoc(doc(db, 'drafts', draftId), { status: 'publishing' });
     const result = await publishYearFn({ draftId });
-    alert(`เผยแพร่สำเร็จ! ปี ${result.data.year}, item_id ${result.data.itemId}`);
-  } catch (err) {
-    alert(`เผยแพร่ไม่สำเร็จ: ${err.message || err}`);
+    setStatus(`เผยแพร่สำเร็จ: ปี ${result.data.year} รายการที่ ${result.data.itemId}`, 'success');
+  } catch (error) {
+    await updateDoc(doc(db, 'drafts', draftId), {
+      status: 'ready_for_review', error: String(error.message || error),
+    });
+    setStatus(`เผยแพร่ไม่สำเร็จ: ${error.message || error}`, 'error');
   } finally {
-    btn.textContent = '✅ Confirm Import';
+    button.textContent = 'เผยแพร่ไปหน้าค้นหา';
   }
 }

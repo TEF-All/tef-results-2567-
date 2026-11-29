@@ -652,6 +652,47 @@
     box-shadow: 0 0 8px rgba(250, 204, 21, 0.6) !important;
   }
 
+  /* Evidence panel opened directly from an athlete search result */
+  .search-evidence-panel { margin-bottom: 16px; }
+  .search-evidence-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .search-evidence-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .search-evidence-meta { margin: 5px 0 14px; color: var(--ink-muted); font-size: 12.5px; }
+  .search-evidence-stage {
+    position: relative;
+    width: fit-content;
+    max-width: 100%;
+    margin: 0 auto;
+    overflow: hidden;
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    background: rgba(232, 238, 234, 0.9);
+  }
+  .search-evidence-stage img { display: block; max-width: 100%; height: auto; }
+  .search-evidence-highlight {
+    position: absolute;
+    z-index: 3;
+    border: 3px solid #ca8a04;
+    border-radius: 5px;
+    background: rgba(254, 240, 138, 0.52);
+    box-shadow: 0 0 12px rgba(202, 138, 4, 0.42);
+    mix-blend-mode: multiply;
+    pointer-events: none;
+  }
+  .search-evidence-highlight::after {
+    content: attr(data-label);
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+    padding: 2px 7px;
+    border-radius: 4px 4px 0 0;
+    background: #9a6700;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+  mark.search-hit { background: #fef08a; color: inherit; padding: 0 2px; border-radius: 3px; }
+
 
   /* ========================================================
      RESPONSIVE WEB DESIGN (RWD) STYLESHEET
@@ -875,7 +916,7 @@
   // "status": "coming_soon"  → year has no data yet; UI shows a clear
   //                            "ยังไม่มีข้อมูล / Coming soon" state, never fake rows.
   //
-  // HOW TO ADD A NEW YEAR ONCE ITS OCR-REVIEWED DATA EXISTS (e.g. 2568):
+  // HOW TO ADD A NEW YEAR ONCE ITS ADMIN-REVIEWED DATA EXISTS (e.g. 2568):
   //   1. Build a new data file next to this one, e.g. "tef_master_data_2568.js",
   //      that sets (same per-event/class/entry shape as tef_master_data.json):
   //        window.TEF_DATA_BY_YEAR = window.TEF_DATA_BY_YEAR || {};
@@ -936,7 +977,7 @@
       <div style="font-size: 44px; margin-bottom: 14px;">🗂️</div>
       <h2 style="font-size: 18px; margin-bottom: 8px; color: var(--ink-dark);">ยังไม่มีข้อมูลผลการแข่งขันสำหรับปี <span id="noDataYearLabel">—</span></h2>
       <p style="color: var(--ink-muted); font-size: 13px; max-width: 560px; margin: 0 auto;">
-        ระบบเตรียมโครงสร้างไว้รองรับแล้ว (config-driven) แต่ยังไม่มีการนำเข้าข้อมูลผลการแข่งขันที่ผ่านการตรวจทาน (OCR Review) จริงสำหรับปีนี้ — Coming soon
+        ระบบเตรียมโครงสร้างไว้รองรับแล้ว แต่ยังไม่มีผลการแข่งขันที่ผู้ดูแลกรอกและตรวจสอบพร้อมหลักฐาน PDF สำหรับปีนี้ — Coming soon
       </p>
     </div>
   </section>
@@ -1086,6 +1127,25 @@
       </div>
     </div>
 
+    <div id="searchEvidencePanel" class="liquid-panel pane-card search-evidence-panel" style="display:none;">
+      <div class="search-evidence-header">
+        <div>
+          <h2 id="searchEvidenceTitle">หลักฐานผลการแข่งขัน</h2>
+          <div id="searchEvidenceMeta" class="search-evidence-meta"></div>
+        </div>
+        <div class="search-evidence-actions">
+          <a id="searchEvidencePdfLink" class="btn" target="_blank" rel="noopener">เปิด PDF ต้นฉบับ</a>
+          <button class="btn btn-primary" onclick="printSearchEvidence()">🖨 พิมพ์พร้อมไฮไลต์</button>
+          <button class="btn" onclick="closeSearchEvidence()">ปิด</button>
+        </div>
+      </div>
+      <div id="searchEvidenceMessage" class="empty-box" style="display:none;"></div>
+      <div id="searchEvidenceStage" class="search-evidence-stage">
+        <img id="searchEvidenceImage" alt="หน้าหลักฐานจาก PDF" />
+        <div id="searchEvidenceHighlight" class="search-evidence-highlight"></div>
+      </div>
+    </div>
+
     <div class="liquid-panel pane-card">
       <div class="pane-header">
         <h2 id="globalSearchCountHeader">ผลการค้นหา</h2>
@@ -1103,6 +1163,7 @@
               <th style="min-width: 140px;">คลาส / ระดับ</th>
               <th style="min-width: 150px;">คะแนน / เวลา</th>
               <th style="min-width: 100px;">สถานะ</th>
+              <th style="min-width: 110px;">หลักฐาน</th>
             </tr>
           </thead>
           <tbody id="globalSearchTableBody"></tbody>
@@ -1126,6 +1187,8 @@ let ACTIVE_VIEWER = 'image'; // 'image' or 'pdf'
 let GLOBAL_DISCIPLINE = '';
 let SPLIT_STATE = 'normal'; // normal, full-scan, full-table
 let CUR_YEAR = '2567';
+let SEARCH_MATCHES = [];
+let CURRENT_SEARCH_EVIDENCE = null;
 
 // Safe HTML sanitizer
 function sanitize(str) {
@@ -2027,7 +2090,11 @@ function printGlobalSearchResults() {
     return;
   }
 
-  const tableHtml = tb.innerHTML;
+  const printableBody = tb.cloneNode(true);
+  printableBody.querySelectorAll('tr').forEach(row => {
+    if (row.lastElementChild) row.lastElementChild.remove();
+  });
+  const tableHtml = printableBody.innerHTML;
   const fullHtml = `<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"><title>Print Search Results</title><style>@page{size:A4 landscape;margin:8mm;}body{font-family:-apple-system,sans-serif;font-size:9pt;}table{width:100%;border-collapse:collapse;}th{background:#2b6cb0;color:#fff;padding:6px;text-align:left;}td{border-bottom:1px solid #e2e8f0;padding:5px 6px;}</style></head><body><h2>สมาคมกีฬาขี่ม้าแห่งประเทศไทย — รายงานผลการค้นหา</h2><p>คำค้นหา: ${query || 'ทั้งหมด'}</p><table><thead><tr><th>อันดับ</th><th>หมายเลข</th><th>ชื่อนักกีฬา</th><th>ม้า</th><th>สโมสร/สังกัด</th><th>รายการแข่งขัน</th><th>คลาส</th><th>คะแนน/เวลา</th><th>สถานะ</th></tr></thead><tbody>${tableHtml}</tbody></table></body></html>`;
   triggerOfficialPrint(fullHtml);
 }
@@ -2039,15 +2106,16 @@ function renderGlobalSearchResults() {
   tbody.innerHTML = '';
 
   let matches = [];
+  closeSearchEvidence();
 
   EVENTS.forEach((ev, eIdx) => {
     if (evFilterVal !== '' && parseInt(evFilterVal, 10) !== eIdx) return;
 
-    (ev.classes || []).forEach(c => {
+    (ev.classes || []).forEach((c, cIdx) => {
       const cDisc = (c.discipline || '').toLowerCase();
       if (GLOBAL_DISCIPLINE && !cDisc.includes(GLOBAL_DISCIPLINE)) return;
 
-      (c.entries || []).forEach(e => {
+      (c.entries || []).forEach((e, entryIdx) => {
         const ath = (e.athlete || '').toLowerCase();
         const hrs = (e.horse || '').toLowerCase();
         const clb = (e.club || '').toLowerCase();
@@ -2058,7 +2126,12 @@ function renderGlobalSearchResults() {
             event_name: ev.name,
             class_name: c.class_name,
             discipline: c.discipline || '',
-            entry: e
+            entry: e,
+            event: ev,
+            class_item: c,
+            event_index: eIdx,
+            class_index: cIdx,
+            entry_index: entryIdx
           });
         }
       });
@@ -2068,11 +2141,13 @@ function renderGlobalSearchResults() {
   document.getElementById('globalSearchCountHeader').textContent = `ผลการค้นหา: พบ ${matches.length.toLocaleString()} รายการ`;
 
   if (matches.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty-box">ไม่พบรายการที่ตรงกับเงื่อนไขการค้นหา</td></tr>';
+    SEARCH_MATCHES = [];
+    tbody.innerHTML = '<tr><td colspan="10" class="empty-box">ไม่พบรายการที่ตรงกับเงื่อนไขการค้นหา</td></tr>';
     return;
   }
 
   const limit = Math.min(matches.length, 300);
+  SEARCH_MATCHES = matches.slice(0, limit);
   const rows = [];
 
   for (let i = 0; i < limit; i++) {
@@ -2098,17 +2173,137 @@ function renderGlobalSearchResults() {
     rows.push('<tr>' +
       `<td style="text-align:center;"><span class="rank-badge ${rkClass}">${rk != null ? rk : '-'}</span></td>` +
       `<td style="text-align:center; font-weight:700;">${sanitize(e.bib || '-')}</td>` +
-      `<td class="cell-athlete">${sanitize(e.athlete || '-')}</td>` +
+      `<td class="cell-athlete">${highlightSearchText(e.athlete || '-', query)}</td>` +
       `<td class="cell-horse">${sanitize(e.horse || '-')}</td>` +
       `<td class="cell-club">${sanitize(e.club || '-')}</td>` +
       `<td style="font-size:12px; color:var(--brand-green-dark); font-weight:600;">${sanitize(m.event_name)}</td>` +
       `<td style="font-size:12px;">${sanitize(m.class_name)}</td>` +
       `<td class="cell-score" style="text-align:center; font-weight:700;">${scoreTxt}</td>` +
       `<td style="text-align:center;">${stBadge}</td>` +
+      `<td style="text-align:center;"><button class="btn btn-sm" onclick="openSearchEvidence(${i})">ดูหลักฐาน</button></td>` +
     '</tr>');
   }
 
   tbody.innerHTML = rows.join('');
+
+  if (query) {
+    const exactIndex = SEARCH_MATCHES.findIndex(match =>
+      String(match.entry.athlete || '').trim().toLowerCase() === query
+    );
+    if (exactIndex >= 0) openSearchEvidence(exactIndex, false);
+  }
+}
+
+function highlightSearchText(value, query) {
+  const text = String(value || '');
+  if (!query) return sanitize(text);
+  const index = text.toLowerCase().indexOf(query.toLowerCase());
+  if (index < 0) return sanitize(text);
+  return sanitize(text.slice(0, index)) + '<mark class="search-hit">' +
+    sanitize(text.slice(index, index + query.length)) + '</mark>' +
+    sanitize(text.slice(index + query.length));
+}
+
+function validEvidenceBox(box) {
+  if (!box) return false;
+  const x = Number(box.x), y = Number(box.y), width = Number(box.width), height = Number(box.height);
+  return [x, y, width, height].every(Number.isFinite) &&
+    x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.01 && y + height <= 1.01;
+}
+
+function openSearchEvidence(index, shouldScroll = true) {
+  const match = SEARCH_MATCHES[index];
+  if (!match) return;
+  const entry = match.entry;
+  const cls = match.class_item;
+  const ev = match.event;
+  const page = Number(entry.source_page || cls.page_number || 1);
+  const previews = ev.preview_images || [];
+  const previewPath = entry.source_preview_image || cls.preview_image || previews[page - 1] || null;
+  const pdfPath = entry.source_pdf || (ev.pdf_files || [])[0] || ev.source_file || null;
+  const box = entry.source_highlight || null;
+  const panel = document.getElementById('searchEvidencePanel');
+  const stage = document.getElementById('searchEvidenceStage');
+  const message = document.getElementById('searchEvidenceMessage');
+  const image = document.getElementById('searchEvidenceImage');
+  const highlight = document.getElementById('searchEvidenceHighlight');
+  const pdfLink = document.getElementById('searchEvidencePdfLink');
+
+  document.getElementById('searchEvidenceTitle').textContent = entry.athlete || 'หลักฐานผลการแข่งขัน';
+  document.getElementById('searchEvidenceMeta').textContent =
+    `${ev.name} · ${cls.class_name} · ${cls.discipline || '-'} · อันดับ ${entry.rank ?? '-'} · หน้า ${page}`;
+  panel.style.display = 'block';
+  message.style.display = 'none';
+  stage.style.display = previewPath ? 'block' : 'none';
+
+  if (pdfPath) {
+    pdfLink.href = `${safeEncodePath(pdfPath)}#page=${page}`;
+    pdfLink.style.display = '';
+  } else {
+    pdfLink.removeAttribute('href');
+    pdfLink.style.display = 'none';
+  }
+
+  const absoluteImageUrl = previewPath ? new URL(safeEncodePath(previewPath), window.location.href).href : null;
+  CURRENT_SEARCH_EVIDENCE = { match, page, previewPath, pdfPath, box, absoluteImageUrl };
+
+  if (previewPath) {
+    image.src = safeEncodePath(previewPath);
+    highlight.dataset.label = entry.athlete || 'ชื่อนักกีฬา';
+    if (validEvidenceBox(box)) {
+      highlight.style.display = 'block';
+      highlight.style.left = `${Number(box.x) * 100}%`;
+      highlight.style.top = `${Number(box.y) * 100}%`;
+      highlight.style.width = `${Number(box.width) * 100}%`;
+      highlight.style.height = `${Number(box.height) * 100}%`;
+    } else {
+      highlight.style.display = 'none';
+      message.textContent = 'รายการเดิมนี้มีภาพหลักฐาน แต่ยังไม่ได้บันทึกตำแหน่งไฮไลต์ สามารถเปิด PDF ต้นฉบับเพื่อตรวจสอบได้';
+      message.style.display = 'block';
+    }
+  } else {
+    highlight.style.display = 'none';
+    message.textContent = pdfPath
+      ? 'รายการเดิมนี้ยังไม่มีภาพหน้าหลักฐานสำหรับไฮไลต์ กรุณาเปิด PDF ต้นฉบับ'
+      : 'รายการเดิมนี้ไม่มีไฟล์หลักฐานแนบในระบบ';
+    message.style.display = 'block';
+  }
+
+  if (shouldScroll) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function closeSearchEvidence() {
+  const panel = document.getElementById('searchEvidencePanel');
+  if (panel) panel.style.display = 'none';
+  CURRENT_SEARCH_EVIDENCE = null;
+}
+
+function printSearchEvidence() {
+  const evidence = CURRENT_SEARCH_EVIDENCE;
+  if (!evidence || !evidence.absoluteImageUrl) {
+    alert('รายการนี้ยังไม่มีภาพหน้าหลักฐานสำหรับพิมพ์');
+    return;
+  }
+  const entry = evidence.match.entry;
+  const box = evidence.box;
+  let highlightHtml = '';
+  if (validEvidenceBox(box)) {
+    highlightHtml = '<div style="position:absolute;left:' + (Number(box.x) * 100) + '%;top:' +
+      (Number(box.y) * 100) + '%;width:' + (Number(box.width) * 100) + '%;height:' +
+      (Number(box.height) * 100) + '%;background:rgba(254,240,138,.52);border:3px solid #ca8a04;' +
+      'border-radius:5px;box-sizing:border-box;mix-blend-mode:multiply;"><span style="position:absolute;' +
+      'right:0;bottom:100%;background:#9a6700;color:white;padding:2px 7px;font:700 10px sans-serif;' +
+      'white-space:nowrap;">' + sanitize(entry.athlete || 'ชื่อนักกีฬา') + '</span></div>';
+  }
+  const html = '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>TEF Evidence</title>' +
+    '<style>@page{size:A4 portrait;margin:6mm}body{margin:0;text-align:center;font-family:sans-serif}' +
+    '.wrap{position:relative;display:inline-block;max-width:100%}.wrap img{display:block;max-width:100%;height:auto}' +
+    'h2{font-size:14pt;margin:0 0 8px}p{font-size:9pt;margin:0 0 10px}</style></head><body>' +
+    '<h2>หลักฐานผลการแข่งขัน — ' + sanitize(entry.athlete || '') + '</h2><p>' +
+    sanitize(evidence.match.event_name) + ' · ' + sanitize(evidence.match.class_name) + ' · อันดับ ' +
+    sanitize(entry.rank ?? '-') + ' · หน้า ' + evidence.page + '</p><div class="wrap"><img src="' +
+    evidence.absoluteImageUrl + '">' + highlightHtml + '</div></body></html>';
+  triggerOfficialPrint(html);
 }
 
 
