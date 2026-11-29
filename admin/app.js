@@ -1,4 +1,4 @@
-// TEF Results Admin — manual metadata + PDF evidence workflow.
+// TEF Results Admin — manual metadata + PDF or image evidence workflow.
 // No OCR, text extraction, or automatic result-table parsing is performed.
 
 const FIREBASE_SDK_VERSION = '10.13.2';
@@ -37,7 +37,8 @@ let currentDraftUnsub = null;
 let draftListUnsub = null;
 let pdfjsLib = null;
 let pdfDocument = null;
-let pdfFile = null;
+let sourceFile = null;
+let sourceType = null;
 let renderSequence = 0;
 let highlightBox = null;
 let dragStart = null;
@@ -108,7 +109,8 @@ async function loadPdfJs() {
 $('fFile').addEventListener('change', async () => {
   const file = $('fFile').files[0];
   pdfDocument = null;
-  pdfFile = null;
+  sourceFile = null;
+  sourceType = null;
   clearHighlight();
   $('pdfSetup').hidden = true;
 
@@ -118,29 +120,54 @@ $('fFile').addEventListener('change', async () => {
     $('fFile').value = '';
     return;
   }
-  if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-    setStatus('รองรับเฉพาะไฟล์ PDF เท่านั้น', 'error');
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  const imageTypes = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const imageType = imageTypes[file.type];
+  if (!isPdf && !imageType) {
+    setStatus('รองรับไฟล์ PDF, JPG, PNG หรือ WebP', 'error');
     $('fFile').value = '';
     return;
   }
 
   try {
-    setStatus('กำลังเปิดตัวอย่าง PDF...');
-    const library = await loadPdfJs();
-    const bytes = await file.arrayBuffer();
-    pdfDocument = await library.getDocument({ data: bytes }).promise;
-    pdfFile = file;
-    $('fSourcePage').max = String(pdfDocument.numPages);
+    setStatus('กำลังเปิดตัวอย่างหลักฐาน...');
+    sourceFile = file;
+    sourceType = isPdf ? 'pdf' : imageType;
+    if (isPdf) {
+      const library = await loadPdfJs();
+      const bytes = await file.arrayBuffer();
+      pdfDocument = await library.getDocument({ data: bytes }).promise;
+    }
+    $('fSourcePage').max = String(pdfDocument?.numPages || 1);
     $('fSourcePage').value = '1';
-    $('pageTotal').textContent = `/ ${pdfDocument.numPages}`;
+    $('pageTotal').textContent = `/ ${pdfDocument?.numPages || 1}`;
+    $('pdfPageControls').hidden = !isPdf;
     $('pdfSetup').hidden = false;
-    await renderPdfPage(1);
-    setStatus('เปิด PDF แล้ว กรุณาลากกรอบบนชื่อนักกีฬา');
+    if (isPdf) await renderPdfPage(1);
+    else await renderImage(file);
+    setStatus('เปิดหลักฐานแล้ว กรุณาลากกรอบบนชื่อนักกีฬา');
   } catch (error) {
-    setStatus(`เปิด PDF ไม่สำเร็จ: ${error.message || error}`, 'error');
+    sourceFile = null;
+    sourceType = null;
+    $('pdfSetup').hidden = true;
+    setStatus(`เปิดหลักฐานไม่สำเร็จ: ${error.message || error}`, 'error');
     $('fFile').value = '';
   }
 });
+
+async function renderImage(file) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1600 / bitmap.width, 2200 / bitmap.height);
+    const canvas = $('pdfCanvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    clearHighlight();
+  } finally {
+    bitmap.close();
+  }
+}
 
 async function renderPdfPage(requestedPage) {
   if (!pdfDocument) return;
@@ -184,7 +211,7 @@ function pointOnCanvas(event) {
 }
 
 $('pdfStage').addEventListener('pointerdown', (event) => {
-  if (!pdfDocument || event.button !== 0) return;
+  if (!sourceFile || event.button !== 0) return;
   event.preventDefault();
   dragStart = pointOnCanvas(event);
   $('pdfStage').setPointerCapture(event.pointerId);
@@ -246,7 +273,7 @@ function canvasToJpeg(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
-      else reject(new Error('สร้างภาพตัวอย่างจากหน้า PDF ไม่สำเร็จ'));
+      else reject(new Error('สร้างภาพตัวอย่างหลักฐานไม่สำเร็จ'));
     }, 'image/jpeg', 0.9);
   });
 }
@@ -254,12 +281,12 @@ function canvasToJpeg(canvas) {
 $('uploadForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!currentUser) return;
-  if (!pdfDocument || !pdfFile) {
-    setStatus('กรุณาเลือกและเปิดไฟล์ PDF ก่อน', 'error');
+  if (!sourceFile || !sourceType) {
+    setStatus('กรุณาเลือกและเปิดไฟล์หลักฐานก่อน', 'error');
     return;
   }
   if (!highlightBox || highlightBox.width < 0.01 || highlightBox.height < 0.005) {
-    setStatus('กรุณาลากกรอบบนชื่อนักกีฬาในหน้า PDF ก่อนบันทึก', 'error');
+    setStatus('กรุณาลากกรอบบนชื่อนักกีฬาในหลักฐานก่อนบันทึก', 'error');
     return;
   }
 
@@ -267,7 +294,7 @@ $('uploadForm').addEventListener('submit', async (event) => {
   button.disabled = true;
   const draftId = crypto.randomUUID();
   const pageNumber = Number($('fSourcePage').value);
-  const storagePath = `uploads/${draftId}/source.pdf`;
+  const storagePath = `uploads/${draftId}/source.${sourceType}`;
   const previewStoragePath = `uploads/${draftId}/page-${pageNumber}.jpg`;
 
   try {
@@ -275,13 +302,14 @@ $('uploadForm').addEventListener('submit', async (event) => {
     const previewBlob = await canvasToJpeg($('pdfCanvas'));
 
     await setDoc(doc(db, 'drafts', draftId), {
-      workflow: 'manual_pdf_evidence',
+      workflow: sourceType === 'pdf' ? 'manual_pdf_evidence' : 'manual_image_evidence',
       year: $('fYear').value,
       discipline: $('fDiscipline').value,
       event_name: $('fEventName').value.trim(),
       class_name: $('fClassName').value.trim(),
       event_date: $('fEventDate').value || null,
-      source_file: pdfFile.name,
+      source_file: sourceFile.name,
+      source_type: sourceType,
       source_page: pageNumber,
       storage_path: storagePath,
       preview_storage_path: previewStoragePath,
@@ -292,9 +320,9 @@ $('uploadForm').addEventListener('submit', async (event) => {
       entries: [buildManualEntry(pageNumber)],
     });
 
-    setStatus('กำลังอัปโหลด PDF และภาพหน้าหลักฐาน...');
+    setStatus('กำลังอัปโหลดไฟล์และภาพหน้าหลักฐาน...');
     await Promise.all([
-      uploadBytes(ref(storage, storagePath), pdfFile, { contentType: 'application/pdf' }),
+      uploadBytes(ref(storage, storagePath), sourceFile, { contentType: sourceType === 'pdf' ? 'application/pdf' : sourceFile.type }),
       uploadBytes(ref(storage, previewStoragePath), previewBlob, { contentType: 'image/jpeg' }),
     ]);
 
@@ -309,7 +337,8 @@ $('uploadForm').addEventListener('submit', async (event) => {
     $('fYear').value = '2569';
     $('pdfSetup').hidden = true;
     pdfDocument = null;
-    pdfFile = null;
+    sourceFile = null;
+    sourceType = null;
     clearHighlight();
     openDraft(draftId);
   } catch (error) {
@@ -340,7 +369,7 @@ function buildManualEntry(pageNumber) {
     r1_score: display,
     score_display: display,
     official_value: { display },
-    source_file: pdfFile.name,
+    source_file: sourceFile.name,
     source_page: pageNumber,
     source_highlight: { page: pageNumber, ...highlightBox },
     needs_review: false,
@@ -357,7 +386,7 @@ function watchDraftList() {
     snapshot.forEach((draftSnapshot) => {
       const draft = draftSnapshot.data();
       const entry = Array.isArray(draft.entries) ? draft.entries[0] : null;
-      const displayStatus = draft.workflow === 'manual_pdf_evidence' || draft.status === 'published'
+      const displayStatus = ['manual_pdf_evidence', 'manual_image_evidence'].includes(draft.workflow) || draft.status === 'published'
         ? statusLabel(draft.status)
         : 'ข้อมูล OCR เดิม';
       const item = document.createElement('li');
@@ -387,7 +416,7 @@ function openDraft(draftId) {
 
 async function renderReview(draftId, draft) {
   const entry = Array.isArray(draft.entries) ? draft.entries[0] || {} : {};
-  const isManualWorkflow = draft.workflow === 'manual_pdf_evidence';
+  const isManualWorkflow = ['manual_pdf_evidence', 'manual_image_evidence'].includes(draft.workflow);
   $('reviewTitle').textContent = entry.athlete || draft.event_name || '(ไม่มีชื่อ)';
   $('reviewMeta').textContent = `ปี ${draft.year || '-'} · หน้า ${entry.source_page || draft.source_page || '-'} · ${statusLabel(draft.status)}` +
     (isManualWorkflow ? '' : ' · ข้อมูล OCR เดิม เผยแพร่ด้วยระบบใหม่นี้ไม่ได้');
@@ -413,7 +442,7 @@ async function renderReview(draftId, draft) {
   note.textContent = '';
   if (!draft.preview_storage_path) {
     note.textContent = isManualWorkflow
-      ? 'รายการนี้ไม่มีภาพหน้าหลักฐานที่บันทึกจาก PDF'
+      ? 'รายการนี้ไม่มีภาพหน้าหลักฐานที่บันทึกไว้'
       : 'รายการ OCR เดิมไม่มีภาพหน้าและตำแหน่งไฮไลต์ กรุณาสร้างรายการใหม่ด้วยแบบฟอร์มด้านบน';
     return;
   }

@@ -12,7 +12,7 @@
 <header class="topbar">
   <div>
     <div class="topbar-title">TEF Results Admin</div>
-    <div class="topbar-subtitle">อัปโหลดหลักฐาน PDF และบันทึกผลการแข่งขันด้วยมือ</div>
+    <div class="topbar-subtitle">อัปโหลดหลักฐาน PDF หรือรูปภาพ และบันทึกผลการแข่งขันด้วยมือ</div>
   </div>
   <div id="userBox" class="user-box"></div>
 </header>
@@ -35,7 +35,7 @@
 
   <section id="viewMain" style="display:none;">
     <div class="notice">
-      <strong>ขั้นตอนใหม่:</strong> กรอกข้อมูลผลแข่งเอง เลือกหน้า PDF แล้วลากกรอบบนชื่อนักกีฬา ระบบจะบันทึกภาพหน้านั้นและตำแหน่งไฮไลต์ไว้พร้อมผลแข่ง — ไม่มีการ OCR หรืออ่านตารางอัตโนมัติ
+      <strong>ขั้นตอนใหม่:</strong> กรอกข้อมูลผลแข่งเอง อัปโหลด PDF หรือรูปภาพ แล้วลากกรอบบนชื่อนักกีฬา ระบบจะบันทึกภาพและตำแหน่งไฮไลต์ไว้พร้อมผลแข่ง
     </div>
 
     <div class="workspace-grid">
@@ -111,18 +111,18 @@
           <div class="section-heading compact">
             <div>
               <span class="eyebrow">เอกสารหลักฐาน</span>
-              <h2>เลือก PDF และระบุตำแหน่งชื่อ</h2>
+              <h2>เลือก PDF หรือรูปภาพ และระบุตำแหน่งชื่อ</h2>
             </div>
             <span class="step-badge">2</span>
           </div>
 
-          <label class="file-picker">ไฟล์ PDF ผลการแข่งขัน
-            <input id="fFile" type="file" accept="application/pdf,.pdf" required />
-            <span>รองรับ PDF ปกติและ PDF แบบภาพสแกน ขนาดไม่เกิน 25 MB</span>
+          <label class="file-picker">ไฟล์หลักฐานผลการแข่งขัน
+            <input id="fFile" type="file" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp" required />
+            <span>รองรับ PDF, JPG, PNG และ WebP ขนาดไม่เกิน 25 MB</span>
           </label>
 
           <div id="pdfSetup" class="pdf-setup" hidden>
-            <div class="pdf-toolbar">
+            <div id="pdfPageControls" class="pdf-toolbar">
               <button type="button" id="btnPrevPage" class="btn btn-small">หน้าก่อน</button>
               <label class="page-field">หน้า
                 <input id="fSourcePage" type="number" min="1" value="1" />
@@ -132,14 +132,14 @@
               <button type="button" id="btnClearHighlight" class="btn btn-small">ล้างกรอบ</button>
             </div>
             <p class="helper">ลากกรอบให้ครอบเฉพาะบรรทัดชื่อนักกีฬา กรอบนี้จะถูกนำไปไฮไลต์อัตโนมัติเมื่อค้นหาและตอนพิมพ์</p>
-            <div id="pdfStage" class="pdf-stage" aria-label="ตัวอย่างหน้า PDF สำหรับกำหนดตำแหน่งไฮไลต์">
+            <div id="pdfStage" class="pdf-stage" aria-label="ตัวอย่างหลักฐานสำหรับกำหนดตำแหน่งไฮไลต์">
               <canvas id="pdfCanvas"></canvas>
               <div id="highlightBox" class="highlight-box" hidden><span>ชื่อนักกีฬา</span></div>
             </div>
             <div id="highlightStatus" class="highlight-status">ยังไม่ได้กำหนดตำแหน่งไฮไลต์</div>
           </div>
 
-          <button type="submit" id="btnUpload" class="btn btn-primary btn-wide">บันทึกข้อมูลและอัปโหลด PDF</button>
+          <button type="submit" id="btnUpload" class="btn btn-primary btn-wide">บันทึกข้อมูลและอัปโหลดหลักฐาน</button>
           <div id="uploadStatus" class="status-message" aria-live="polite"></div>
         </form>
       </section>
@@ -190,7 +190,7 @@
         </div>
         <div>
           <div id="reviewEvidence" class="review-evidence" hidden>
-            <img id="reviewImage" alt="ภาพหน้าหลักฐานจาก PDF" />
+            <img id="reviewImage" alt="ภาพหน้าหลักฐาน" />
             <div id="reviewHighlight" class="highlight-box review-highlight"><span id="reviewHighlightName"></span></div>
           </div>
           <p id="reviewEvidenceNote" class="helper"></p>
@@ -200,6 +200,6 @@
   </section>
 </main>
 
-<script type="module" src="app.js?v=manual-pdf-2"></script>
+<script type="module" src="app.js?v=manual-image-1"></script>
 </body>
 </html>

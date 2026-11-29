@@ -2,10 +2,10 @@ rules_version = '2';
 
 // TEF Admin Import System — Storage security rules.
 //
-// Original PDFs and selected-page JPEG previews under uploads/{draftId}/ are
+// Original PDFs or images and selected-page JPEG previews under uploads/{draftId}/ are
 // stored here, and only an
 // allowlisted admin (admin_users/{uid}.allowed == true in Firestore) may
-// read or write them. Max 25MB per file; only PDF/JPEG content types are accepted.
+// read or write them. Max 25MB per file; only PDF/JPEG/PNG/WebP content types are accepted.
 // check, not a substitute for the Firestore-side review gate.
 service firebase.storage {
   match /b/{bucket}/o {
@@ -19,7 +19,7 @@ service firebase.storage {
       allow read: if isAllowedAdmin();
       allow write: if isAllowedAdmin()
         && request.resource.size < 25 * 1024 * 1024
-        && request.resource.contentType in ['application/pdf', 'image/jpeg'];
+        && request.resource.contentType in ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
     }
 
     // Everything else denied by default.

@@ -977,7 +977,7 @@
       <div style="font-size: 44px; margin-bottom: 14px;">🗂️</div>
       <h2 style="font-size: 18px; margin-bottom: 8px; color: var(--ink-dark);">ยังไม่มีข้อมูลผลการแข่งขันสำหรับปี <span id="noDataYearLabel">—</span></h2>
       <p style="color: var(--ink-muted); font-size: 13px; max-width: 560px; margin: 0 auto;">
-        ระบบเตรียมโครงสร้างไว้รองรับแล้ว แต่ยังไม่มีผลการแข่งขันที่ผู้ดูแลกรอกและตรวจสอบพร้อมหลักฐาน PDF สำหรับปีนี้ — Coming soon
+        ระบบเตรียมโครงสร้างไว้รองรับแล้ว แต่ยังไม่มีผลการแข่งขันที่ผู้ดูแลกรอกและตรวจสอบพร้อมหลักฐาน PDF หรือรูปภาพสำหรับปีนี้ — Coming soon
       </p>
     </div>
   </section>
@@ -1134,14 +1134,14 @@
           <div id="searchEvidenceMeta" class="search-evidence-meta"></div>
         </div>
         <div class="search-evidence-actions">
-          <a id="searchEvidencePdfLink" class="btn" target="_blank" rel="noopener">เปิด PDF ต้นฉบับ</a>
+          <a id="searchEvidencePdfLink" class="btn" target="_blank" rel="noopener">เปิดไฟล์ต้นฉบับ</a>
           <button class="btn btn-primary" onclick="printSearchEvidence()">🖨 พิมพ์พร้อมไฮไลต์</button>
           <button class="btn" onclick="closeSearchEvidence()">ปิด</button>
         </div>
       </div>
       <div id="searchEvidenceMessage" class="empty-box" style="display:none;"></div>
       <div id="searchEvidenceStage" class="search-evidence-stage">
-        <img id="searchEvidenceImage" alt="หน้าหลักฐานจาก PDF" />
+        <img id="searchEvidenceImage" alt="ภาพหน้าหลักฐาน" />
         <div id="searchEvidenceHighlight" class="search-evidence-highlight"></div>
       </div>
     </div>
@@ -1385,7 +1385,7 @@ function onInspectorEventChange(val) {
   // Populate Dropdown 3: PDF Scans
   const pdfSel = document.getElementById('inspectorPdfSel');
   pdfSel.innerHTML = '';
-  const pdfList = ev.pdf_files || (ev.source_file ? [ev.source_file] : []);
+  const pdfList = ev.pdf_files || (ev.source_file && /\.pdf$/i.test(ev.source_file) ? [ev.source_file] : []);
   
   if (pdfList.length === 0) {
     const opt = document.createElement('option');
@@ -2220,7 +2220,8 @@ function openSearchEvidence(index, shouldScroll = true) {
   const page = Number(entry.source_page || cls.page_number || 1);
   const previews = ev.preview_images || [];
   const previewPath = entry.source_preview_image || cls.preview_image || previews[page - 1] || null;
-  const pdfPath = entry.source_pdf || (ev.pdf_files || [])[0] || ev.source_file || null;
+  const pdfPath = entry.source_pdf || (ev.pdf_files || [])[0] || null;
+  const originalPath = entry.source_image || pdfPath || ev.source_file || null;
   const box = entry.source_highlight || null;
   const panel = document.getElementById('searchEvidencePanel');
   const stage = document.getElementById('searchEvidenceStage');
@@ -2236,8 +2237,9 @@ function openSearchEvidence(index, shouldScroll = true) {
   message.style.display = 'none';
   stage.style.display = previewPath ? 'block' : 'none';
 
-  if (pdfPath) {
-    pdfLink.href = `${safeEncodePath(pdfPath)}#page=${page}`;
+  if (originalPath) {
+    pdfLink.href = pdfPath ? `${safeEncodePath(pdfPath)}#page=${page}` : safeEncodePath(originalPath);
+    pdfLink.textContent = pdfPath ? 'เปิด PDF ต้นฉบับ' : 'เปิดรูปต้นฉบับ';
     pdfLink.style.display = '';
   } else {
     pdfLink.removeAttribute('href');
@@ -2258,7 +2260,7 @@ function openSearchEvidence(index, shouldScroll = true) {
       highlight.style.height = `${Number(box.height) * 100}%`;
     } else {
       highlight.style.display = 'none';
-      message.textContent = 'รายการเดิมนี้มีภาพหลักฐาน แต่ยังไม่ได้บันทึกตำแหน่งไฮไลต์ สามารถเปิด PDF ต้นฉบับเพื่อตรวจสอบได้';
+      message.textContent = 'รายการเดิมนี้มีภาพหลักฐาน แต่ยังไม่ได้บันทึกตำแหน่งไฮไลต์ สามารถเปิดไฟล์ต้นฉบับเพื่อตรวจสอบได้';
       message.style.display = 'block';
     }
   } else {

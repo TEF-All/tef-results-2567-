@@ -1,6 +1,6 @@
 {
   "name": "tef-admin-import-functions",
-  "description": "Cloud Function for publishing manually entered TEF results and PDF evidence to GitHub Pages.",
+  "description": "Cloud Function for publishing manually entered TEF results and PDF or image evidence to GitHub Pages.",
   "engines": {
     "node": "22"
   },
