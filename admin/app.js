@@ -357,12 +357,15 @@ function watchDraftList() {
     snapshot.forEach((draftSnapshot) => {
       const draft = draftSnapshot.data();
       const entry = Array.isArray(draft.entries) ? draft.entries[0] : null;
+      const displayStatus = draft.workflow === 'manual_pdf_evidence' || draft.status === 'published'
+        ? statusLabel(draft.status)
+        : 'ข้อมูล OCR เดิม';
       const item = document.createElement('li');
       item.className = draftSnapshot.id === currentDraftId ? 'active' : '';
       item.innerHTML = `
         <div><strong>${escapeHtml(entry?.athlete || draft.event_name || '(ไม่มีชื่อ)')}</strong>
         <span>${escapeHtml(draft.event_name || '')} · ${escapeHtml(draft.class_name || draft.discipline || '')}</span></div>
-        <span class="status-badge ${escapeHtml(draft.status)}">${escapeHtml(statusLabel(draft.status))}</span>`;
+        <span class="status-badge ${escapeHtml(draft.status)}">${escapeHtml(displayStatus)}</span>`;
       item.addEventListener('click', () => openDraft(draftSnapshot.id));
       list.appendChild(item);
     });
@@ -384,8 +387,10 @@ function openDraft(draftId) {
 
 async function renderReview(draftId, draft) {
   const entry = Array.isArray(draft.entries) ? draft.entries[0] || {} : {};
+  const isManualWorkflow = draft.workflow === 'manual_pdf_evidence';
   $('reviewTitle').textContent = entry.athlete || draft.event_name || '(ไม่มีชื่อ)';
-  $('reviewMeta').textContent = `ปี ${draft.year || '-'} · หน้า ${entry.source_page || draft.source_page || '-'} · ${statusLabel(draft.status)}`;
+  $('reviewMeta').textContent = `ปี ${draft.year || '-'} · หน้า ${entry.source_page || draft.source_page || '-'} · ${statusLabel(draft.status)}` +
+    (isManualWorkflow ? '' : ' · ข้อมูล OCR เดิม เผยแพร่ด้วยระบบใหม่นี้ไม่ได้');
   $('rEventName').value = draft.event_name || '';
   $('rClassName').value = draft.class_name || draft.event_name || '';
   $('rDiscipline').value = draft.discipline || entry.discipline || 'Jumping';
@@ -395,17 +400,21 @@ async function renderReview(draftId, draft) {
 
   $('btnSaveEdits').onclick = () => saveEdits(draftId);
   $('btnConfirmImport').onclick = () => confirmImport(draftId);
-  const locked = draft.status === 'published' || draft.status === 'publishing';
+  const locked = draft.status === 'published' || draft.status === 'publishing' || !isManualWorkflow;
   $('btnSaveEdits').disabled = locked;
-  $('btnConfirmImport').disabled = draft.status !== 'ready_for_review';
-  $('btnConfirmImport').textContent = draft.status === 'published' ? 'เผยแพร่แล้ว' : 'เผยแพร่ไปหน้าค้นหา';
+  $('btnConfirmImport').disabled = draft.status !== 'ready_for_review' || !isManualWorkflow;
+  $('btnConfirmImport').textContent = draft.status === 'published'
+    ? 'เผยแพร่แล้ว'
+    : (isManualWorkflow ? 'เผยแพร่ไปหน้าค้นหา' : 'ข้อมูลเดิม — กรุณาสร้างใหม่');
 
   const evidence = $('reviewEvidence');
   const note = $('reviewEvidenceNote');
   evidence.hidden = true;
   note.textContent = '';
   if (!draft.preview_storage_path) {
-    note.textContent = 'รายการเดิมนี้ไม่มีภาพหน้าหลักฐานที่บันทึกจาก PDF';
+    note.textContent = isManualWorkflow
+      ? 'รายการนี้ไม่มีภาพหน้าหลักฐานที่บันทึกจาก PDF'
+      : 'รายการ OCR เดิมไม่มีภาพหน้าและตำแหน่งไฮไลต์ กรุณาสร้างรายการใหม่ด้วยแบบฟอร์มด้านบน';
     return;
   }
 
