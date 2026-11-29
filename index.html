@@ -1210,11 +1210,19 @@ function safeEncodePath(p) {
 function init() {
   populateYearSelector();
   const cfgList = window.TEF_YEARS_CONFIG || [];
-  const defaultCfg = cfgList.find(y => y.status === 'available') || cfgList[0];
+  const requestedYear = new URLSearchParams(window.location.search).get('year');
+  const availableYears = cfgList.filter(y => y.status === 'available');
+  const defaultCfg = availableYears.find(y => y.year === requestedYear)
+    || availableYears[availableYears.length - 1] || cfgList[0];
   const defaultYear = defaultCfg ? defaultCfg.year : '2567';
   const yearSel = document.getElementById('yearSel');
   if (yearSel) yearSel.value = defaultYear;
   onYearChange(defaultYear);
+  const athlete = new URLSearchParams(window.location.search).get('athlete');
+  if (athlete && defaultCfg?.status === 'available') {
+    document.getElementById('globalSearchInput').value = athlete;
+    setMode('search');
+  }
 }
 
 // Build the Year dropdown from TEF_YEARS_CONFIG (config-driven; add a year

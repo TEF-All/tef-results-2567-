@@ -498,7 +498,13 @@ async function confirmImport(draftId) {
     await saveEdits(draftId);
     await updateDoc(doc(db, 'drafts', draftId), { status: 'publishing' });
     const result = await publishYearFn({ draftId });
-    setStatus(`เผยแพร่สำเร็จ: ปี ${result.data.year} รายการที่ ${result.data.itemId}`, 'success');
+    setStatus(`เผยแพร่สำเร็จ: ปี ${result.data.year} รายการที่ ${result.data.itemId} · เว็บผลแข่งอาจใช้เวลาสักครู่ในการอัปเดต `, 'success');
+    const link = document.createElement('a');
+    link.href = `https://tef-all.github.io/tef-results-2567-/?year=${encodeURIComponent(result.data.year)}&athlete=${encodeURIComponent($('rAthlete').value.trim())}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'เปิดผลที่เผยแพร่';
+    $('uploadStatus').appendChild(link);
   } catch (error) {
     await updateDoc(doc(db, 'drafts', draftId), {
       status: 'ready_for_review', error: String(error.message || error),
