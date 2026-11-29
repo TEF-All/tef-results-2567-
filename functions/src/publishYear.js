@@ -23,7 +23,7 @@ function validHighlight(box) {
 }
 
 function validateDraft(draft) {
-  if (draft.workflow !== 'manual_pdf_evidence') {
+  if (!['manual_pdf_evidence', 'manual_image_evidence'].includes(draft.workflow)) {
     throw new HttpsError(
       'failed-precondition',
       'รายการนี้เป็นข้อมูลจากระบบ OCR เดิม กรุณาสร้างรายการใหม่ด้วยแบบฟอร์มกรอกข้อมูลด้วยมือ'
@@ -39,7 +39,7 @@ function validateDraft(draft) {
     throw new HttpsError('failed-precondition', 'ประเภทกีฬาไม่ถูกต้อง');
   }
   if (!draft.storage_path || !draft.preview_storage_path) {
-    throw new HttpsError('failed-precondition', 'ไม่พบไฟล์ PDF หรือภาพหน้าหลักฐาน');
+    throw new HttpsError('failed-precondition', 'ไม่พบไฟล์ต้นฉบับหรือภาพหน้าหลักฐาน');
   }
   if (!Array.isArray(draft.entries) || draft.entries.length !== 1) {
     throw new HttpsError('failed-precondition', 'แต่ละรายการต้องมีผลนักกีฬา 1 รายการ');
@@ -51,13 +51,13 @@ function validateDraft(draft) {
   }
   const highlight = entry.source_highlight || draft.highlight_box;
   if (!validHighlight(highlight)) {
-    throw new HttpsError('failed-precondition', 'กรุณาระบุตำแหน่งกรอบไฮไลต์บนหน้า PDF');
+    throw new HttpsError('failed-precondition', 'กรุณาระบุตำแหน่งกรอบไฮไลต์บนหลักฐาน');
   }
 }
 
 /**
  * Publishes one manually entered result and its evidence files.
- * The original PDF and a JPEG of the selected page are both required. The
+ * The original PDF or image and a JPEG preview are both required. The
  * normalized highlight rectangle is stored on the result entry so the public
  * search page can reproduce it without reading text from the PDF.
  */
@@ -100,10 +100,10 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
     0
   ) + 1;
 
-  let pdfBuffer;
+  let sourceBuffer;
   let previewBuffer;
   try {
-    [[pdfBuffer], [previewBuffer]] = await Promise.all([
+    [[sourceBuffer], [previewBuffer]] = await Promise.all([
       bucket.file(draft.storage_path).download(),
       bucket.file(draft.preview_storage_path).download(),
     ]);
@@ -113,7 +113,8 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
 
   const sourcePage = Number(draft.source_page || draft.entries[0].source_page || 1);
   const evidenceRoot = `source_documents/${year}/${draftId}`;
-  const pdfRepoPath = `${evidenceRoot}/${safeFileName(draft.source_file, 'source.pdf')}`;
+  const isImage = draft.workflow === 'manual_image_evidence';
+  const sourceRepoPath = `${evidenceRoot}/${safeFileName(draft.source_file, isImage ? 'source.jpg' : 'source.pdf')}`;
   const previewRepoPath = `${evidenceRoot}/page-${sourcePage}.jpg`;
   const originalEntry = draft.entries[0];
   const highlight = originalEntry.source_highlight || { page: sourcePage, ...draft.highlight_box };
@@ -130,8 +131,9 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
     r1_score: display,
     score_display: display,
     official_value: { ...(originalEntry.official_value || {}), display },
-    source_file: pdfRepoPath,
-    source_pdf: pdfRepoPath,
+    source_file: sourceRepoPath,
+    source_pdf: isImage ? null : sourceRepoPath,
+    source_image: isImage ? sourceRepoPath : null,
     source_page: sourcePage,
     source_preview_image: previewRepoPath,
     source_highlight: { page: sourcePage, ...highlight },
@@ -142,8 +144,8 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
   const newEvent = {
     item_id: nextItemId,
     name: draft.event_name,
-    source_file: pdfRepoPath,
-    pdf_files: [pdfRepoPath],
+    source_file: sourceRepoPath,
+    pdf_files: isImage ? [] : [sourceRepoPath],
     preview_images: [previewRepoPath],
     classes: [{
       class_name: draft.class_name,
@@ -175,7 +177,7 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
       events,
       commitMessageSuffix: `manual result ${draftId}: ${draft.event_name}`,
       binaryFiles: [
-        { path: pdfRepoPath, content: pdfBuffer },
+        { path: sourceRepoPath, content: sourceBuffer },
         { path: previewRepoPath, content: previewBuffer },
       ],
     }));
@@ -187,7 +189,7 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
     status: DRAFT_STATUS.PUBLISHED,
     published_at: new Date(),
     published_item_id: nextItemId,
-    published_pdf_path: pdfRepoPath,
+    published_source_path: sourceRepoPath,
     published_preview_path: previewRepoPath,
     github_commits: commits,
     error: null,
