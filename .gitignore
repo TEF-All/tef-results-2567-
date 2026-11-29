@@ -12,3 +12,4 @@ Thumbs.db
 *.pyc
 __pycache__/
 client_secret_*.json
+.firebase/
