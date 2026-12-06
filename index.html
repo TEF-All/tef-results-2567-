@@ -2322,7 +2322,7 @@ function printSearchEvidence() {
   }
   const html = '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>TEF Evidence</title>' +
     '<style>@page{size:A4 portrait;margin:6mm}body{margin:0;text-align:center;font-family:sans-serif}' +
-    '.wrap{position:relative;display:inline-block;max-width:100%}.wrap img{display:block;max-width:100%;height:auto}' +
+    '.wrap{position:relative;display:inline-grid;vertical-align:top;break-inside:avoid}.wrap img{display:block;width:auto;height:auto;max-width:198mm;max-height:255mm}' +
     'h2{font-size:14pt;margin:0 0 8px}p{font-size:9pt;margin:0 0 10px}</style></head><body>' +
     '<h2>หลักฐานผลการแข่งขัน — ' + sanitize(entry.athlete || '') + '</h2><p>' +
     sanitize(evidence.match.event_name) + ' · ' + sanitize(evidence.match.class_name) + ' · อันดับ ' +
@@ -2363,8 +2363,13 @@ function triggerOfficialPrint(fullHtml) {
     pa.innerHTML = fullHtml;
   }
 
+  function isCurrentPrint() {
+    return document.getElementById('tefPrintIframe') === iframe;
+  }
+
   function execPrint() {
     setTimeout(function() {
+      if (!isCurrentPrint()) return;
       try {
         iframe.contentWindow.focus();
         iframe.contentWindow.print();
@@ -2375,40 +2380,59 @@ function triggerOfficialPrint(fullHtml) {
     }, 300);
   }
 
-  // Check if there are images and wait for decoding
-  const images = doc.querySelectorAll('img');
-  if (images.length > 0) {
-    let loadedCount = 0;
-    const total = images.length;
-    let hasExecuted = false;
+  // Wait for both the print frame and its fallback copy to load and decode.
+  const images = Array.from(doc.querySelectorAll('img'));
+  if (pa) images.push(...pa.querySelectorAll('img'));
+  if (images.length === 0) {
+    execPrint();
+    return;
+  }
 
-    function onImgDone() {
-      if (hasExecuted) return;
-      loadedCount++;
-      if (loadedCount >= total) {
-        hasExecuted = true;
-        execPrint();
-      }
-    }
-
-    images.forEach(img => {
-      if (img.complete && img.naturalWidth > 0) {
-        onImgDone();
-      } else {
-        img.onload = onImgDone;
-        img.onerror = onImgDone;
-      }
+  let finished = false;
+  function finishImages(error) {
+    if (finished) return;
+    finished = true;
+    clearTimeout(imageTimeout);
+    images.forEach(function(img) {
+      img.onload = null;
+      img.onerror = null;
     });
-
-    setTimeout(function() {
-      if (!hasExecuted) {
-        hasExecuted = true;
-        execPrint();
-      }
-    }, 800);
-  } else {
+    if (!isCurrentPrint()) return;
+    if (error) {
+      console.error('Print image could not be prepared', error);
+      alert('ภาพหลักฐานยังไม่พร้อมสำหรับพิมพ์ กรุณาตรวจสอบการเชื่อมต่อแล้วกดพิมพ์อีกครั้ง');
+      return;
+    }
     execPrint();
   }
+
+  const imageTimeout = setTimeout(function() {
+    finishImages(new Error('Print image loading timed out'));
+  }, 15000);
+
+  const imageReady = images.map(function(img) {
+    return new Promise(function(resolve, reject) {
+      function onLoad() {
+        if (img.naturalWidth === 0) {
+          reject(new Error('Print image is unavailable'));
+          return;
+        }
+        if (typeof img.decode === 'function') {
+          img.decode().then(resolve, reject);
+        } else {
+          resolve();
+        }
+      }
+      img.onload = onLoad;
+      img.onerror = function() {
+        reject(new Error('Print image failed to load'));
+      };
+      if (img.complete) onLoad();
+    });
+  });
+  Promise.all(imageReady).then(function() {
+    finishImages();
+  }, finishImages);
 }
 
 function printCurrentClassResults() {

@@ -230,3 +230,12 @@ label input:focus, label select:focus { outline: 3px solid rgba(23, 108, 76, 0.1
   .review-actions, .review-actions .btn { width: 100%; }
   .pdf-toolbar { justify-content: center; }
 }
+
+.editing-notice {
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid var(--gold);
+  border-radius: 12px;
+  background: #fff8e9;
+}
+.editing-notice p { margin-bottom: 10px; }

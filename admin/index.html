@@ -42,12 +42,16 @@
       <section class="panel entry-panel">
         <div class="section-heading">
           <div>
-            <span class="eyebrow">ผลการแข่งขันใหม่</span>
+            <span id="entryHeading" class="eyebrow">ผลการแข่งขันใหม่</span>
             <h2>ข้อมูลที่จะแสดงในหน้าค้นหา</h2>
           </div>
           <span class="step-badge">1</span>
         </div>
 
+        <div id="editingNotice" class="editing-notice" hidden>
+          <p id="editingDescription"></p>
+          <button type="button" id="btnCancelEdit" class="btn">ยกเลิกการแก้ไข</button>
+        </div>
         <form id="uploadForm">
           <div class="form-grid two-col">
             <label>ปี พ.ศ.
@@ -163,6 +167,7 @@
           <div id="reviewMeta" class="muted"></div>
         </div>
         <div class="review-actions">
+          <button id="btnEditEvidence" class="btn">แก้หน้าและกรอบหลักฐาน</button>
           <button id="btnSaveEdits" class="btn">บันทึกข้อความที่แก้</button>
           <button id="btnConfirmImport" class="btn btn-primary">เผยแพร่ไปหน้าค้นหา</button>
         </div>
@@ -200,6 +205,6 @@
   </section>
 </main>
 
-<script type="module" src="app.js?v=published-link-1"></script>
+<script type="module" src="app.js?v=draft-evidence-2"></script>
 </body>
 </html>

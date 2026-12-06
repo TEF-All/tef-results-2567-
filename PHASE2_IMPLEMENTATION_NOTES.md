@@ -57,3 +57,41 @@ firebase deploy --only functions,hosting,firestore:rules,storage --force
 ```
 
 ต้องมี `GITHUB_TOKEN` secret เดิมที่มีสิทธิ์ Contents: read/write ใน repository `TEF-All/tef-results-2567-`
+
+## Publication reliability and isolated testing
+
+The callable now publishes the original evidence, preview, yearly JSON/JS and
+HTML changes in one Git commit. A non-fast-forward branch update rebuilds from
+the latest snapshot, with at most three attempts. A draft ID is retained in the
+published record, so a retry after a lost response reconciles the existing
+record. Draft content is locked while publishing. The server owns publication
+status and a four-minute lease, longer than the callable's three-minute timeout.
+
+GitHub acceptance is distinct from a completed Pages deployment. The Admin
+success message requests a public-page check after Pages updates.
+
+Server configuration is read from environment variables, never from a callable
+request:
+
+- `TEF_PUBLISH_ENVIRONMENT`: `production`, `test`, `staging` or `development`.
+- `TEF_GITHUB_OWNER`, `TEF_GITHUB_REPO`, `TEF_GITHUB_BRANCH`: target repository.
+- Production project `tef-result` retains its existing default target.
+- Emulators and Firebase projects other than `tef-result` require all three
+  target variables and reject the production repository's `main` branch,
+  including when the environment was explicitly labelled production.
+
+For integration testing use a separate Firebase project, Storage bucket, GitHub
+token scoped to the test destination, and a test repository or branch. Configure
+the test viewer to load its own published data. Production data for 2567 remains
+an archive and is rejected by this callable.
+
+Run `npm ci`, `npm run lint` and `npm test` inside `functions/`.
+The tests simulate lost GitHub responses, Firestore finalization failure,
+concurrent drafts, immutable snapshot conflicts and protected test targets.
+They use synthetic records and mock GitHub, and do not publish results.
+
+Deploy Hosting, Functions and Firestore rules as a coordinated release.
+The updated Admin delegates status changes to the callable, and the updated
+rules reserve publishing metadata for the server. Verify login, draft saving,
+test publication, viewer evidence and printing in the isolated environment
+before a production rollout.
