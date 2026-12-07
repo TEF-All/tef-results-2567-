@@ -143,6 +143,12 @@
             <div id="highlightStatus" class="highlight-status">ยังไม่ได้กำหนดตำแหน่งไฮไลต์</div>
           </div>
 
+          <label id="continueEntryOption" class="checkbox-label">
+            <input id="fContinueEntry" type="checkbox" />
+            <span>บันทึกแล้วกรอกนักกีฬาคนถัดไป โดยใช้เอกสาร รายการ และ Class เดิม</span>
+          </label>
+          <p id="retainedEvidence" class="helper" hidden></p>
+          <p id="duplicateWarning" class="duplicate-warning" role="status" hidden></p>
           <button type="submit" id="btnUpload" class="btn btn-primary btn-wide">บันทึกข้อมูลและอัปโหลดหลักฐาน</button>
           <div id="uploadStatus" class="status-message" aria-live="polite"></div>
         </form>
@@ -155,7 +161,33 @@
             <h2>ตรวจทานก่อนเผยแพร่</h2>
           </div>
         </div>
+        <div class="draft-filters">
+          <label>ค้นในรายการที่โหลด
+            <input id="draftSearch" type="search" placeholder="ชื่อ รายการ Class หรือชื่อไฟล์" />
+          </label>
+          <div class="form-grid two-col">
+            <label>ปี พ.ศ.
+              <select id="draftYearFilter"><option value="">ทุกปี</option></select>
+            </label>
+            <label>สถานะ
+              <select id="draftStatusFilter">
+                <option value="">ทุกสถานะ</option>
+                <option value="ready_for_review">รอตรวจทาน</option>
+                <option value="uploading">กำลังอัปโหลด</option>
+                <option value="publishing">กำลังเผยแพร่</option>
+                <option value="published">เผยแพร่แล้ว</option>
+                <option value="error">มีข้อผิดพลาด</option>
+                <option value="legacy">ข้อมูลเดิม</option>
+                <option value="missing">ไม่ระบุสถานะ</option>
+                <option value="other">สถานะอื่น</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <p id="draftListScope" class="helper" aria-live="polite"></p>
         <ul id="draftList" class="draft-list"></ul>
+        <button id="btnLoadMoreDrafts" class="btn btn-wide" type="button">โหลดเพิ่ม 40 รายการ</button>
+        <p id="draftListError" class="status-message error" role="status"></p>
       </aside>
     </div>
 
@@ -205,6 +237,6 @@
   </section>
 </main>
 
-<script type="module" src="app.js?v=draft-evidence-2"></script>
+<script type="module" src="app.js?v=draft-list-3"></script>
 </body>
 </html>

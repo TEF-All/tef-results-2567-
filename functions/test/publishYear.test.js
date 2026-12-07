@@ -108,6 +108,10 @@ test('normal publish preserves evidence page and stable ID; repeat returns same 
   assert.equal(remote.version, 1);
   const entry = remote.events[0].classes[0].entries[0];
   assert.equal(entry.source_draft_id, 'a');
+  assert.equal(entry.review_status, 'reviewed');
+  assert.equal(Number.isNaN(Date.parse(entry.reviewed_at)), false);
+  assert.equal(entry.reviewed_by, undefined);
+  assert.equal(env.rows.get('a').reviewed_by, 'tester');
   assert.equal(entry.source_page, 2);
   assert.equal(entry.source_highlight.page, 2);
   assert.equal(env.rows.get('a').status, 'published');
@@ -117,9 +121,11 @@ test('lost GitHub response is reconciled without appending the result twice', as
   const env = setup();
   remote.loseResponse = true;
   await assert.rejects(env.call(), /response lost/);
+  const reviewedAt = remote.events[0].classes[0].entries[0].reviewed_at;
   assert.equal(env.rows.get('a').status, 'publishing');
   await env.call();
   assert.equal(remote.events.length, 1);
+  assert.equal(remote.events[0].classes[0].entries[0].reviewed_at, reviewedAt);
   assert.equal(env.rows.get('a').status, 'published');
 });
 
@@ -213,4 +219,14 @@ test('a delayed invocation cannot clear the lease of a newer invocation', async 
   assert.equal(env.rows.get('a').publish_lease_id, 'new-owner');
   assert.equal(env.rows.get('a').status, 'publishing');
   assert.equal(remote.events.length, 1);
+});
+
+test('publishing preserves a numeric zero as the official result', async () => {
+  const value = draft();
+  value.entries[0].official_value = { display: 0 };
+  const env = setup({ a: value });
+  await env.call();
+  const entry = remote.events[0].classes[0].entries[0];
+  assert.equal(entry.official_value.display, 0);
+  assert.equal(entry.score_display, 0);
 });

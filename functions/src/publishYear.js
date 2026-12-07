@@ -71,7 +71,7 @@ function validateDraft(draft) {
  * search page can reproduce it without reading text from the PDF.
  */
 async function publishYearHandler(data, context, { db, bucket, githubTokenSecret }) {
-  await requireAdmin(db, context);
+  const reviewerUid = await requireAdmin(db, context);
 
   const { draftId } = data || {};
   if (!draftId || typeof draftId !== 'string' || draftId.includes('/')) {
@@ -101,13 +101,19 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
     if (current.publish_lease_until?.toMillis() > Date.now()) {
       throw new HttpsError('aborted', 'กำลังเผยแพร่รายการนี้ กรุณารอสักครู่แล้วตรวจสถานะอีกครั้ง');
     }
+    const reviewedAt = current.status === DRAFT_STATUS.PUBLISHING && current.reviewed_at
+      ? current.reviewed_at : new Date();
+    const reviewedBy = current.status === DRAFT_STATUS.PUBLISHING && current.reviewed_by
+      ? current.reviewed_by : reviewerUid;
     transaction.update(draftRef, {
+      reviewed_at: reviewedAt,
+      reviewed_by: reviewedBy,
       status: DRAFT_STATUS.PUBLISHING,
       publish_lease_id: leaseId,
       publish_lease_until: new Date(Date.now() + 240000),
       error: null,
     });
-    return current;
+    return { ...current, reviewed_at: reviewedAt, reviewed_by: reviewedBy };
   });
   if (draft.status === DRAFT_STATUS.PUBLISHED) {
     return {
@@ -140,9 +146,9 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
     const originalEntry = draft.entries[0];
     const highlight = originalEntry.source_highlight || { page: sourcePage, ...draft.highlight_box };
     const display = originalEntry.official_value?.display
-      || originalEntry.score_display
-      || originalEntry.r1_score
-      || null;
+      ?? originalEntry.score_display
+      ?? originalEntry.r1_score
+      ?? null;
 
     const publishedEntry = {
       ...originalEntry,
@@ -160,7 +166,8 @@ async function publishYearHandler(data, context, { db, bucket, githubTokenSecret
       source_preview_image: previewRepoPath,
       source_highlight: { page: sourcePage, ...highlight },
       needs_review: false,
-      review_status: 'manually_entered',
+      review_status: 'reviewed',
+      reviewed_at: (draft.reviewed_at.toDate?.() || new Date(draft.reviewed_at)).toISOString(),
     };
 
     const newEvent = {

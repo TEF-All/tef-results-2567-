@@ -1068,7 +1068,7 @@
             <div style="font-size: 11.5px; color: var(--ink-muted); margin-top: 2px;" id="tableClassMeta">-</div>
           </div>
           <div style="display: flex; gap: 6px;">
-            <button class="btn btn-unconfirmed" id="btnConfirmClass" onclick="toggleConfirmCurrentClass()" title="คลิกเพื่อยืนยันคลาสนี้">✕ ยังไม่ยืนยัน</button>
+            <span class="status-badge" id="btnConfirmClass">สถานะการตรวจ</span>
             <button class="btn" onclick="printCurrentClassResults()" title="พิมพ์หรือบันทึกเป็น PDF ทางการสำหรับสมาชิก">🖨 พิมพ์ผลแข่ง (Print / PDF)</button>
             <button class="btn" onclick="exportCurrentClassJSON()">💾 JSON</button>
             <button class="btn" onclick="exportCurrentClassCSV()">📥 CSV</button>
@@ -1110,12 +1110,12 @@
   <section id="sectionSearch" style="display: none;">
     <div class="liquid-panel control-card">
       <div style="display: flex; gap: 12px; flex-wrap: wrap;">
-        <input type="text" class="form-control" id="globalSearchInput" placeholder="พิมพ์ชื่อนักกีฬา, ม้า, สโมสร หรือหมายเลขบิบ เพื่อค้นหาใน 29 รายการ..." oninput="renderGlobalSearchResults()" style="flex: 2; min-width: 260px;">
+        <input type="text" class="form-control" id="globalSearchInput" placeholder="พิมพ์ชื่อนักกีฬา, ม้า, สโมสร หรือหมายเลขบิบ เพื่อค้นหาในปีที่เลือก..." oninput="renderGlobalSearchResults()" style="flex: 2; min-width: 260px;">
         <select class="form-control" id="globalSearchEventFilter" onchange="renderGlobalSearchResults()" style="flex: 1; min-width: 200px;">
-          <option value="">ทุกรายการแข่งขัน (All 29 Items)</option>
+          <option value="">ทุกรายการแข่งขัน</option>
         </select>
-        <button class="btn btn-primary" onclick="exportGlobalSearchResultsCSV()">📥 ส่งออกผลค้นหา CSV</button>
-        <button class="btn" onclick="printGlobalSearchResults()" title="พิมพ์รายการผลการค้นหา">🖨 พิมพ์ผลค้นหา (Print / PDF)</button>
+        <button class="btn btn-primary" onclick="exportGlobalSearchResultsCSV()">📥 ส่งออกผลค้นหาทั้งหมด CSV</button>
+        <button class="btn" onclick="printGlobalSearchResults()" title="พิมพ์เฉพาะรายการที่แสดงในตาราง">🖨 พิมพ์เฉพาะผลที่แสดง (Print / PDF)</button>
       </div>
       <div class="pills-row">
         <span style="font-size: 12px; font-weight: 700; color: var(--ink-muted); margin-right: 4px;">ประเภทกีฬา:</span>
@@ -1148,7 +1148,8 @@
 
     <div class="liquid-panel pane-card">
       <div class="pane-header">
-        <h2 id="globalSearchCountHeader">ผลการค้นหา</h2>
+        <h2 id="globalSearchCountHeader" aria-live="polite">ผลการค้นหา</h2>
+        <button id="globalSearchLoadMore" class="btn" onclick="renderGlobalSearchResults(true)" style="display:none;">แสดงเพิ่ม 300 รายการ</button>
       </div>
       <div class="table-wrap" style="height: 68vh;">
         <table class="results-table">
@@ -1188,6 +1189,9 @@ let GLOBAL_DISCIPLINE = '';
 let SPLIT_STATE = 'normal'; // normal, full-scan, full-table
 let CUR_YEAR = '2567';
 let SEARCH_MATCHES = [];
+let SEARCH_MATCH_LIMIT = 300;
+let SEARCH_TOTAL = 0;
+let SEARCH_YEAR_LOADING = false;
 let CURRENT_SEARCH_EVIDENCE = null;
 
 // Safe HTML sanitizer
@@ -1243,6 +1247,8 @@ function populateYearSelector() {
 // like the original single-year app; years with no data yet show a clear
 // "ยังไม่มีข้อมูล / Coming soon" state instead of any fabricated results.
 async function onYearChange(year) {
+  SEARCH_YEAR_LOADING = true;
+  renderGlobalSearchResults();
   const cfg = (window.TEF_YEARS_CONFIG || []).find(y => y.year === year);
   if (cfg?.status === 'available' && cfg.dataKey !== 'legacy') {
     try {
@@ -1260,12 +1266,14 @@ async function onYearChange(year) {
   }
   if (document.getElementById('yearSel').value !== year) return;
   CUR_YEAR = year;
+  SEARCH_YEAR_LOADING = false;
   const statsBar = document.getElementById('statsBar');
   const noDataSection = document.getElementById('sectionNoData');
   const modeSwitchEl = document.querySelector('.mode-switch');
 
   if (!cfg || cfg.status !== 'available') {
     EVENTS = [];
+    renderGlobalSearchResults();
     document.getElementById('sectionInspector').style.display = 'none';
     document.getElementById('sectionSearch').style.display = 'none';
     if (statsBar) statsBar.style.display = 'none';
@@ -1297,6 +1305,7 @@ async function onYearChange(year) {
 
   updateHeaderTitles();
   renderEventsUI();
+  renderGlobalSearchResults();
   setMode('inspector');
 }
 
@@ -1342,7 +1351,7 @@ function renderEventsUI() {
   const evSel = document.getElementById('inspectorEventSel');
   const globalEvFilter = document.getElementById('globalSearchEventFilter');
   evSel.innerHTML = '';
-  globalEvFilter.innerHTML = '<option value="">ทุกรายการแข่งขัน (All 29 Items)</option>';
+  globalEvFilter.innerHTML = '<option value="">ทุกรายการแข่งขัน</option>';
   
   EVENTS.forEach((ev, idx) => {
     const opt = document.createElement('option');
@@ -1392,14 +1401,12 @@ function onInspectorEventChange(val) {
     opt.textContent = 'ไม่มีคลาสย่อย (ดูเอกสารสแกนต้นฉบับ)';
     clsSel.appendChild(opt);
   } else {
-    const confirmedData = getConfirmedClasses();
     classes.forEach((c, cIdx) => {
       const opt = document.createElement('option');
       opt.value = cIdx;
       const count = (c.entries || []).length;
-      const key = getClassKey(CUR_EV_IDX, cIdx);
-      const isConf = !!confirmedData[key];
-      const prefix = isConf ? '✓ [ยืนยันแล้ว] ' : '⏳ ';
+      const review = classReviewStatus(c);
+      const prefix = review.total && review.reviewed === review.total ? '✓ [ตรวจแล้ว] ' : '';
       opt.textContent = prefix + c.class_name + ' [' + (c.discipline || 'All') + '] (' + count + ' รายการ)';
       clsSel.appendChild(opt);
     });
@@ -1662,6 +1669,8 @@ function renderClassTableRows() {
     }
   });
 
+  const hasManualValues = classHasManualValues(cls);
+
   // --- DYNAMIC HEADER GENERATION ---
   if (thead) {
     let thHtml = '<tr>' +
@@ -1671,7 +1680,9 @@ function renderClassTableRows() {
       '<th style="min-width: 130px;">ม้า (Horse)</th>' +
       '<th style="min-width: 140px;">สโมสร / สังกัด (Club)</th>';
 
-    if (isDressage) {
+    if (hasManualValues) {
+      thHtml += '<th style="text-align:center;">ผลตามหลักฐาน</th><th style="text-align:center;">สถานะตามหลักฐาน</th>';
+    } else if (isDressage) {
       // 1. DRESSAGE
       if (hasQuality) {
         thHtml += '<th style="text-align: center; background: rgba(234, 243, 238, 0.95); color: #166534; min-width: 95px;">TECHNICAL (%)</th>';
@@ -1764,7 +1775,9 @@ function renderClassTableRows() {
       `<td class="cell-horse">${horseHtml}</td>` +
       `<td class="cell-club">${clubHtml}</td>`;
 
-    if (isDressage) {
+    if (hasManualValues) {
+      tr += `<td class="cell-score" style="text-align:center;">${sanitize(officialResultDisplay(e))}</td><td style="text-align:center;">${stBadge}</td>`;
+    } else if (isDressage) {
       // DRESSAGE VALUES
       const jo = String(e.jo_score || '').trim();
       const raw = e.raw_details || {};
@@ -1888,102 +1901,50 @@ function renderClassTableRows() {
   updateConfirmationButtonUI();
 }
 
-// Confirmation State Management (Persistent via localStorage)
-function getConfirmedClasses() {
-  try {
-    return JSON.parse(localStorage.getItem('tef_confirmed_classes') || '{}');
-  } catch (e) {
-    return {};
-  }
-}
-
-function saveConfirmedClasses(data) {
-  try {
-    localStorage.setItem('tef_confirmed_classes', JSON.stringify(data));
-  } catch (e) {}
-}
-
-function getClassKey(evIdx, clsIdx) {
-  const ev = EVENTS[evIdx];
-  const cls = (ev && ev.classes && ev.classes[clsIdx]) ? ev.classes[clsIdx] : null;
-  const evId = ev ? (ev.item_id || (evIdx + 1)) : (evIdx + 1);
-  const cName = cls ? cls.class_name : ('class_' + clsIdx);
-  return evId + '__' + cName;
-}
-
-function isCurrentClassConfirmed() {
-  const key = getClassKey(CUR_EV_IDX, CUR_CLS_IDX);
-  const data = getConfirmedClasses();
-  return !!data[key];
+// Review status comes from the published result, shared by every viewer.
+function classReviewStatus(cls) {
+  const entries = cls?.entries || [];
+  const reviewed = entries.filter(entry =>
+    entry.needs_review !== true && entry.review_status === 'reviewed'
+  ).length;
+  const manual = entries.filter(entry => entry.review_status === 'manually_entered').length;
+  const pending = entries.filter(entry => entry.needs_review === true).length;
+  let label = 'ไม่มีข้อมูลสถานะการตรวจ';
+  if (entries.length && reviewed === entries.length) label = 'ตรวจแล้วตามข้อมูลที่เผยแพร่';
+  else if (reviewed) label = `ตรวจแล้ว ${reviewed} จาก ${entries.length} ผล`;
+  else if (pending) label = `รอตรวจ ${pending} จาก ${entries.length} ผล`;
+  else if (manual) label = 'เจ้าหน้าที่กรอก · ไม่มีข้อมูลยืนยันการตรวจ';
+  const times = entries.filter(entry =>
+    entry.needs_review !== true && entry.review_status === 'reviewed'
+  ).map(entry => Date.parse(entry.reviewed_at)).filter(Number.isFinite);
+  const latestReviewedAt = times.length ? Math.max(...times) : null;
+  return { reviewed, total: entries.length, label, latestReviewedAt };
 }
 
 function updateConfirmationButtonUI() {
-  const btn = document.getElementById('btnConfirmClass');
-  const counterText = document.getElementById('editCounterText');
-  if (!btn) return;
-
-  const isConfirmed = isCurrentClassConfirmed();
-  if (isConfirmed) {
-    btn.className = 'btn btn-confirmed';
-    btn.innerHTML = '✓ ยืนยันแล้ว';
-    btn.title = 'คลาสนี้ได้รับการยืนยันความถูกต้องแล้ว (คลิกเพื่อยกเลิกการยืนยัน)';
-    if (counterText) {
-      counterText.innerHTML = '<span style="color: #166534; font-weight: 700;">✓ สถานะ: ยืนยันแล้ว (ตรวจทานตรงกับเอกสารสแกน 100%)</span>';
-    }
-  } else {
-    btn.className = 'btn btn-unconfirmed';
-    btn.innerHTML = '✕ ยังไม่ยืนยัน';
-    btn.title = 'คลาสนี้ยังไม่ได้รับการยืนยัน (คลิกเพื่อยืนยันความถูกต้อง)';
-    if (counterText) {
-      counterText.innerHTML = '<span style="color: #dc2626; font-weight: 700;">⚠ สถานะ: ยังไม่ยืนยัน (กรุณาตรวจทานเทียบเอกสารสแกน)</span>';
-    }
+  const cls = EVENTS[CUR_EV_IDX]?.classes?.[CUR_CLS_IDX];
+  const review = classReviewStatus(cls);
+  const badge = document.getElementById('btnConfirmClass');
+  if (badge) {
+    badge.className = review.total && review.reviewed === review.total
+      ? 'status-badge status-pass' : 'status-badge';
+    badge.textContent = review.label;
+    badge.title = 'สถานะจากข้อมูลที่เจ้าหน้าที่เผยแพร่';
   }
+  const counter = document.getElementById('editCounterText');
+  if (counter) counter.textContent = review.label + (review.latestReviewedAt
+    ? ' · เวลาตรวจที่บันทึกล่าสุด ' + new Date(review.latestReviewedAt).toLocaleString('th-TH')
+    : '');
 }
 
-function updateClassDropdownBadges() {
-  const clsSel = document.getElementById('inspectorClassSel');
-  if (!clsSel) return;
-  const ev = EVENTS[CUR_EV_IDX];
-  if (!ev || !ev.classes) return;
-  const confirmedData = getConfirmedClasses();
-
-  for (let i = 0; i < clsSel.options.length; i++) {
-    const c = ev.classes[i];
-    if (!c) continue;
-    const key = getClassKey(CUR_EV_IDX, i);
-    const isConf = !!confirmedData[key];
-    const prefix = isConf ? '✓ [ยืนยันแล้ว] ' : '⏳ ';
-    const count = (c.entries || []).length;
-    clsSel.options[i].text = prefix + c.class_name + ' [' + (c.discipline || 'All') + '] (' + count + ' รายการ)';
-  }
+function officialResultDisplay(entry) {
+  return entry.official_value?.display ?? entry.score_display ?? entry.r1_score ?? '-';
 }
 
-function toggleConfirmCurrentClass() {
-  const ev = EVENTS[CUR_EV_IDX];
-  const cls = (ev && ev.classes && ev.classes[CUR_CLS_IDX]) ? ev.classes[CUR_CLS_IDX] : null;
-  const cName = cls ? cls.class_name : 'คลาสนี้';
-  const key = getClassKey(CUR_EV_IDX, CUR_CLS_IDX);
-  const data = getConfirmedClasses();
-
-  if (data[key]) {
-    delete data[key];
-    saveConfirmedClasses(data);
-    updateConfirmationButtonUI();
-    updateClassDropdownBadges();
-  } else {
-    data[key] = {
-      confirmed_at: new Date().toISOString(),
-      class_name: cName,
-      event_id: ev ? ev.item_id : (CUR_EV_IDX + 1)
-    };
-    saveConfirmedClasses(data);
-    updateConfirmationButtonUI();
-    updateClassDropdownBadges();
-  }
-}
-
-function confirmCurrentClass() {
-  toggleConfirmCurrentClass();
+function classHasManualValues(cls) {
+  return CUR_YEAR !== '2567' && cls.entries.some(entry =>
+    entry.official_value && Object.prototype.hasOwnProperty.call(entry.official_value, 'display')
+  );
 }
 
 function exportCurrentClassJSON() {
@@ -1994,7 +1955,7 @@ function exportCurrentClassJSON() {
     event_id: ev.item_id,
     event_name: ev.name,
     class_info: cls,
-    verified_at: new Date().toISOString()
+    exported_at: new Date().toISOString()
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -2010,7 +1971,10 @@ function exportCurrentClassCSV() {
   const cls = (ev && ev.classes && ev.classes[CUR_CLS_IDX]) ? ev.classes[CUR_CLS_IDX] : null;
   if (!cls || !cls.entries) return;
 
-  let csv = '\uFEFFอันดับ,หมายเลข,นักกีฬา,ม้า,สโมสร/สังกัด,รายการแข่งขัน,คลาส,เวลา/คะแนน Round 1,Jump-Off/กรรมการ,โทษ/สถานะ\n';
+  const manual = classHasManualValues(cls);
+  let csv = manual
+    ? '\uFEFFอันดับ,หมายเลข,นักกีฬา,ม้า,สโมสร/สังกัด,รายการแข่งขัน,คลาส,ผลตามหลักฐาน,รายละเอียดเพิ่มเติม,สถานะตามหลักฐาน\n'
+    : '\uFEFFอันดับ,หมายเลข,นักกีฬา,ม้า,สโมสร/สังกัด,รายการแข่งขัน,คลาส,เวลา/คะแนน Round 1,Jump-Off/กรรมการ,โทษ/สถานะ\n';
   const clean = val => '"' + String(val == null ? '' : val).replace(/"/g, '""') + '"';
 
   cls.entries.forEach(e => {
@@ -2022,7 +1986,7 @@ function exportCurrentClassCSV() {
       clean(e.club),
       clean(ev.name),
       clean(cls.class_name),
-      clean(e.r1_score),
+      clean(manual ? officialResultDisplay(e) : e.r1_score),
       clean(e.jo_score),
       clean(e.status)
     ].join(',') + '\n';
@@ -2046,38 +2010,49 @@ function setGlobalDiscipline(btn, disc) {
 }
 
 
-function exportGlobalSearchResultsCSV() {
-  const query = document.getElementById('globalSearchInput').value.trim().toLowerCase();
-  const evFilterVal = document.getElementById('globalSearchEventFilter').value;
-  let matches = [];
+function normalizeSearchText(value) {
+  return String(value ?? '').normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
+}
 
-  EVENTS.forEach((ev, eIdx) => {
-    if (evFilterVal !== '' && parseInt(evFilterVal, 10) !== eIdx) return;
-    (ev.classes || []).forEach(c => {
-      const cDisc = (c.discipline || '').toLowerCase();
-      if (GLOBAL_DISCIPLINE && !cDisc.includes(GLOBAL_DISCIPLINE)) return;
-      (c.entries || []).forEach(e => {
-        const ath = (e.athlete || '').toLowerCase();
-        const hrs = (e.horse || '').toLowerCase();
-        const clb = (e.club || '').toLowerCase();
-        const bib = (e.bib != null ? String(e.bib) : '').toLowerCase();
-        if (!query || ath.includes(query) || hrs.includes(query) || clb.includes(query) || bib.includes(query)) {
-          matches.push({
-            event_name: ev.name,
-            class_name: c.class_name,
-            entry: e
-          });
-        }
+function getGlobalSearchMatches() {
+  if (SEARCH_YEAR_LOADING) return [];
+  const query = normalizeSearchText(document.getElementById('globalSearchInput').value);
+  const eventFilter = document.getElementById('globalSearchEventFilter').value;
+  const matches = [];
+  EVENTS.forEach((event, eventIndex) => {
+    if (eventFilter !== '' && Number(eventFilter) !== eventIndex) return;
+    (event.classes || []).forEach((classItem, classIndex) => {
+      const discipline = normalizeSearchText(classItem.discipline);
+      if (GLOBAL_DISCIPLINE && !discipline.includes(GLOBAL_DISCIPLINE)) return;
+      (classItem.entries || []).forEach((entry, entryIndex) => {
+        const values = [entry.athlete, entry.horse, entry.club, entry.bib];
+        if (query && !values.some(value => normalizeSearchText(value).includes(query))) return;
+        matches.push({
+          event_name: event.name,
+          class_name: classItem.class_name,
+          discipline: classItem.discipline || '',
+          entry,
+          event,
+          class_item: classItem,
+          event_index: eventIndex,
+          class_index: classIndex,
+          entry_index: entryIndex
+        });
       });
     });
   });
+  return matches;
+}
+
+function exportGlobalSearchResultsCSV() {
+  const matches = getGlobalSearchMatches();
 
   if (matches.length === 0) {
     alert('ไม่มีข้อมูลสำหรับส่งออก CSV');
     return;
   }
 
-  let csv = '\uFEFFอันดับ,หมายเลข,นักกีฬา,ม้า,สโมสร/สังกัด,รายการแข่งขัน,คลาส,เวลา/คะแนน Round 1,Jump-Off/กรรมการ,โทษ/สถานะ\n';
+  let csv = '\uFEFFอันดับ,หมายเลข,นักกีฬา,ม้า,สโมสร/สังกัด,รายการแข่งขัน,คลาส,คะแนนตามหลักฐาน,เวลา/คะแนน Round 1,Jump-Off/กรรมการ,โทษ/สถานะ\n';
   const clean = val => '"' + String(val == null ? '' : val).replace(/"/g, '""') + '"';
 
   matches.forEach(m => {
@@ -2090,6 +2065,7 @@ function exportGlobalSearchResultsCSV() {
       clean(e.club),
       clean(m.event_name),
       clean(m.class_name),
+      clean(e.official_value?.display ?? e.score_display ?? e.r1_score),
       clean(e.r1_score),
       clean(e.jo_score),
       clean(e.status)
@@ -2108,7 +2084,7 @@ function exportGlobalSearchResultsCSV() {
 function printGlobalSearchResults() {
   const query = document.getElementById('globalSearchInput').value.trim();
   const tb = document.getElementById('globalSearchTableBody');
-  if (!tb || tb.children.length === 0 || tb.innerText.includes('ไม่พบรายการ')) {
+  if (!tb || SEARCH_YEAR_LOADING || SEARCH_MATCHES.length === 0) {
     alert('ไม่มีข้อมูลผลการค้นหาสำหรับพิมพ์');
     return;
   }
@@ -2118,59 +2094,32 @@ function printGlobalSearchResults() {
     if (row.lastElementChild) row.lastElementChild.remove();
   });
   const tableHtml = printableBody.innerHTML;
-  const fullHtml = `<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"><title>Print Search Results</title><style>@page{size:A4 landscape;margin:8mm;}body{font-family:-apple-system,sans-serif;font-size:9pt;}table{width:100%;border-collapse:collapse;}th{background:#2b6cb0;color:#fff;padding:6px;text-align:left;}td{border-bottom:1px solid #e2e8f0;padding:5px 6px;}</style></head><body><h2>สมาคมกีฬาขี่ม้าแห่งประเทศไทย — รายงานผลการค้นหา</h2><p>คำค้นหา: ${query || 'ทั้งหมด'}</p><table><thead><tr><th>อันดับ</th><th>หมายเลข</th><th>ชื่อนักกีฬา</th><th>ม้า</th><th>สโมสร/สังกัด</th><th>รายการแข่งขัน</th><th>คลาส</th><th>คะแนน/เวลา</th><th>สถานะ</th></tr></thead><tbody>${tableHtml}</tbody></table></body></html>`;
+  const filter = document.getElementById('globalSearchEventFilter');
+  const eventLabel = filter.selectedOptions[0]?.textContent || 'ทุกรายการแข่งขัน';
+  const scope = `ปี ${CUR_YEAR} · ${eventLabel} · ${GLOBAL_DISCIPLINE || 'ทุกประเภทกีฬา'} · เฉพาะผลที่แสดง ${SEARCH_MATCHES.length.toLocaleString()} จาก ${SEARCH_TOTAL.toLocaleString()} รายการ`;
+  const fullHtml = `<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"><title>Print Search Results</title><style>@page{size:A4 landscape;margin:8mm;}body{font-family:-apple-system,sans-serif;font-size:9pt;}table{width:100%;border-collapse:collapse;}th{background:#2b6cb0;color:#fff;padding:6px;text-align:left;}td{border-bottom:1px solid #e2e8f0;padding:5px 6px;}</style></head><body><h2>สมาคมกีฬาขี่ม้าแห่งประเทศไทย — รายงานผลการค้นหา</h2><p>คำค้นหา: ${sanitize(query || 'ทั้งหมด')}</p><p>${sanitize(scope)}</p><table><thead><tr><th>อันดับ</th><th>หมายเลข</th><th>ชื่อนักกีฬา</th><th>ม้า</th><th>สโมสร/สังกัด</th><th>รายการแข่งขัน</th><th>คลาส</th><th>คะแนน/เวลา</th><th>สถานะ</th></tr></thead><tbody>${tableHtml}</tbody></table></body></html>`;
   triggerOfficialPrint(fullHtml);
 }
 
-function renderGlobalSearchResults() {
-  const query = document.getElementById('globalSearchInput').value.trim().toLowerCase();
-  const evFilterVal = document.getElementById('globalSearchEventFilter').value;
+function renderGlobalSearchResults(loadMore = false) {
+  const query = normalizeSearchText(document.getElementById('globalSearchInput').value);
   const tbody = document.getElementById('globalSearchTableBody');
-  tbody.innerHTML = '';
-
-  let matches = [];
   closeSearchEvidence();
-
-  EVENTS.forEach((ev, eIdx) => {
-    if (evFilterVal !== '' && parseInt(evFilterVal, 10) !== eIdx) return;
-
-    (ev.classes || []).forEach((c, cIdx) => {
-      const cDisc = (c.discipline || '').toLowerCase();
-      if (GLOBAL_DISCIPLINE && !cDisc.includes(GLOBAL_DISCIPLINE)) return;
-
-      (c.entries || []).forEach((e, entryIdx) => {
-        const ath = (e.athlete || '').toLowerCase();
-        const hrs = (e.horse || '').toLowerCase();
-        const clb = (e.club || '').toLowerCase();
-        const bib = (e.bib != null ? String(e.bib) : '').toLowerCase();
-
-        if (!query || ath.includes(query) || hrs.includes(query) || clb.includes(query) || bib.includes(query)) {
-          matches.push({
-            event_name: ev.name,
-            class_name: c.class_name,
-            discipline: c.discipline || '',
-            entry: e,
-            event: ev,
-            class_item: c,
-            event_index: eIdx,
-            class_index: cIdx,
-            entry_index: entryIdx
-          });
-        }
-      });
-    });
-  });
-
-  document.getElementById('globalSearchCountHeader').textContent = `ผลการค้นหา: พบ ${matches.length.toLocaleString()} รายการ`;
+  SEARCH_MATCH_LIMIT = loadMore ? SEARCH_MATCH_LIMIT + 300 : 300;
+  const matches = getGlobalSearchMatches();
+  SEARCH_TOTAL = matches.length;
+  SEARCH_MATCHES = matches.slice(0, SEARCH_MATCH_LIMIT);
+  const limit = SEARCH_MATCHES.length;
+  document.getElementById('globalSearchCountHeader').textContent =
+    `ผลการค้นหา: แสดง ${limit.toLocaleString()} จาก ${SEARCH_TOTAL.toLocaleString()} รายการ`;
+  document.getElementById('globalSearchLoadMore').style.display = limit < SEARCH_TOTAL ? '' : 'none';
 
   if (matches.length === 0) {
-    SEARCH_MATCHES = [];
-    tbody.innerHTML = '<tr><td colspan="10" class="empty-box">ไม่พบรายการที่ตรงกับเงื่อนไขการค้นหา</td></tr>';
+    const message = SEARCH_YEAR_LOADING ? 'กำลังโหลดข้อมูลปีที่เลือก…' : 'ไม่พบรายการที่ตรงกับเงื่อนไขการค้นหา';
+    tbody.innerHTML = '<tr><td colspan="10" class="empty-box">' + message + '</td></tr>';
     return;
   }
 
-  const limit = Math.min(matches.length, 300);
-  SEARCH_MATCHES = matches.slice(0, limit);
   const rows = [];
 
   for (let i = 0; i < limit; i++) {
@@ -2191,11 +2140,11 @@ function renderGlobalSearchResults() {
     else if (e.status && e.status !== '-') stBadge = `<span class="status-badge">${sanitize(e.status)}</span>`;
     else stBadge = `<span style="color:var(--ink-muted);">-</span>`;
 
-    let scoreTxt = sanitize(e.score_display || e.r1_score || '-');
+    const scoreTxt = sanitize(e.official_value?.display ?? e.score_display ?? e.r1_score ?? '-');
 
     rows.push('<tr>' +
-      `<td style="text-align:center;"><span class="rank-badge ${rkClass}">${rk != null ? rk : '-'}</span></td>` +
-      `<td style="text-align:center; font-weight:700;">${sanitize(e.bib || '-')}</td>` +
+      `<td style="text-align:center;"><span class="rank-badge ${rkClass}">${sanitize(rk ?? '-')}</span></td>` +
+      `<td style="text-align:center; font-weight:700;">${sanitize(e.bib ?? '-')}</td>` +
       `<td class="cell-athlete">${highlightSearchText(e.athlete || '-', query)}</td>` +
       `<td class="cell-horse">${sanitize(e.horse || '-')}</td>` +
       `<td class="cell-club">${sanitize(e.club || '-')}</td>` +
@@ -2211,7 +2160,7 @@ function renderGlobalSearchResults() {
 
   if (query) {
     const exactIndex = SEARCH_MATCHES.findIndex(match =>
-      String(match.entry.athlete || '').trim().toLowerCase() === query
+      normalizeSearchText(match.entry.athlete) === query
     );
     if (exactIndex >= 0) openSearchEvidence(exactIndex, false);
   }
@@ -2220,6 +2169,7 @@ function renderGlobalSearchResults() {
 function highlightSearchText(value, query) {
   const text = String(value || '');
   if (!query) return sanitize(text);
+  // Preserve the original spelling when Unicode normalization changes offsets.
   const index = text.toLowerCase().indexOf(query.toLowerCase());
   if (index < 0) return sanitize(text);
   return sanitize(text.slice(0, index)) + '<mark class="search-hit">' +
@@ -2452,11 +2402,16 @@ function printCurrentClassResults() {
   const isEndurance = discStr.includes('endurance') || discStr.includes('มาราธอน') || discStr.includes('cei') || discStr.includes('cen');
   const isTwoRound = discStr.includes('two round') || (cls.article && cls.article.includes('273')) || (cls.entries[0] && String(cls.entries[0].jo_score).startsWith('R2:'));
 
+  const hasManualValues = classHasManualValues(cls);
   let col1Title = 'Round 1 / คะแนน';
   let col2Title = 'Jump-Off / กรรมการ';
   let col3Title = 'สถานะ';
 
-  if (isEndurance) {
+  if (hasManualValues) {
+    col1Title = 'ผลตามหลักฐาน';
+    col2Title = 'รายละเอียดเพิ่มเติม';
+    col3Title = 'สถานะตามหลักฐาน';
+  } else if (isEndurance) {
     col1Title = 'เวลาขี่รวม (Riding Time)';
     col2Title = 'ความเร็วเฉลี่ย (Speed km/h)';
     col3Title = 'ผลตรวจม้า (Vet Gate)';
@@ -2482,7 +2437,11 @@ function printCurrentClassResults() {
     let col2Val = e.jo_score || '-';
     let col3Val = e.status || 'FINISHED';
 
-    if (isEndurance) {
+    if (hasManualValues) {
+      col1Val = sanitize(officialResultDisplay(e));
+      col2Val = sanitize(e.jo_score || '-');
+      col3Val = sanitize(e.status || '-');
+    } else if (isEndurance) {
       const st = (e.status || 'PASS').toUpperCase();
       if (st.includes('PASS')) {
         col3Val = '<span style="color:#166534;font-weight:700;">PASS (ผ่าน)</span>';
@@ -2507,9 +2466,9 @@ function printCurrentClassResults() {
     }
 
     rowsHtml += '<tr>' +
-      '<td style="text-align:center;font-weight:700;">' + medal + (e.rank || '-') + '</td>' +
-      '<td style="text-align:center;font-weight:600;">' + (e.bib != null ? e.bib : '-') + '</td>' +
-      '<td style="font-weight:700;color:#1a202c;">' + (e.athlete || '-') + '</td>' +
+      '<td style="text-align:center;font-weight:700;">' + medal + sanitize(e.rank ?? '-') + '</td>' +
+      '<td style="text-align:center;font-weight:600;">' + sanitize(e.bib ?? '-') + '</td>' +
+      '<td style="font-weight:700;color:#1a202c;">' + sanitize(e.athlete || '-') + '</td>' +
       '<td style="font-style:italic;color:#2d3748;">' + sanitize(pHorse) + '</td>' +
       '<td style="line-height:1.2;">' + pClub + '</td>' +
       '<td style="text-align:center;font-weight:600;">' + col1Val + '</td>' +
@@ -2522,7 +2481,7 @@ function printCurrentClassResults() {
     '<html lang="th">' +
     '<head>' +
       '<meta charset="UTF-8">' +
-      '<title>Official Results - ' + cls.class_name + '</title>' +
+      '<title>Official Results - ' + sanitize(cls.class_name) + '</title>' +
       '<style>' +
         '@page { size: A4 landscape; margin: 6mm 8mm; }' +
         '* { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Sarabun", "Thonburi", sans-serif; }' +
@@ -2551,13 +2510,13 @@ function printCurrentClassResults() {
           '</div>' +
           '<div style="text-align:right; font-size: 8.5pt; color: #4a5568;">' +
             '<div><strong>เลขที่รายการ:</strong> ลำดับที่ ' + (ev.item_id || (CUR_EV_IDX + 1)) + '</div>' +
-            '<div><strong>หมวดหมู่:</strong> ' + (cls.discipline || 'Equestrian') + '</div>' +
+            '<div><strong>หมวดหมู่:</strong> ' + sanitize(cls.discipline || 'Equestrian') + '</div>' +
           '</div>' +
         '</div>' +
         '<div class="print-meta-grid">' +
-          '<div class="print-meta-item"><strong>รายการแข่งขัน:</strong> ' + ev.name + '</div>' +
-          '<div class="print-meta-item"><strong>คลาส / รุ่น:</strong> ' + cls.class_name + '</div>' +
-          '<div class="print-meta-item"><strong>วันที่แข่งขัน:</strong> ' + dateStr + '</div>' +
+          '<div class="print-meta-item"><strong>รายการแข่งขัน:</strong> ' + sanitize(ev.name) + '</div>' +
+          '<div class="print-meta-item"><strong>คลาส / รุ่น:</strong> ' + sanitize(cls.class_name) + '</div>' +
+          '<div class="print-meta-item"><strong>วันที่แข่งขัน:</strong> ' + sanitize(dateStr) + '</div>' +
           '<div class="print-meta-item"><strong>จำนวนผู้เข้าแข่งขัน:</strong> ' + countStr + ' รายการ</div>' +
         '</div>' +
         '<table class="print-table">' +

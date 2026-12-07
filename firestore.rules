@@ -30,7 +30,8 @@ service cloud.firestore {
         return request.resource.data.keys().hasAny([
           'publish_lease_id', 'publish_lease_until', 'published_at',
           'published_item_id', 'published_source_path', 'published_preview_path',
-          'github_commits', 'publish_environment', 'published_commit_sha'
+          'github_commits', 'publish_environment', 'published_commit_sha',
+          'reviewed_by', 'reviewed_at'
         ]);
       }
 
@@ -38,7 +39,8 @@ service cloud.firestore {
         return request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'publish_lease_id', 'publish_lease_until', 'published_at',
           'published_item_id', 'published_source_path', 'published_preview_path',
-          'github_commits', 'publish_environment', 'published_commit_sha'
+          'github_commits', 'publish_environment', 'published_commit_sha',
+          'reviewed_by', 'reviewed_at'
         ]);
       }
 
