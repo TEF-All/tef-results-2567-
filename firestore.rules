@@ -26,12 +26,36 @@ service cloud.firestore {
     }
 
     match /drafts/{draftId} {
-      // Admins can create a new draft (metadata only — PDF itself goes to
-      // Storage, not Firestore) and read/edit entries while reviewing.
-      allow read, create, update: if isAllowedAdmin();
-      // Deleting a draft (e.g. a bad upload) is also admin-only. Published
-      // drafts are kept for traceability, not expected to be deleted.
-      allow delete: if isAllowedAdmin();
+      function hasServerPublishFields() {
+        return request.resource.data.keys().hasAny([
+          'publish_lease_id', 'publish_lease_until', 'published_at',
+          'published_item_id', 'published_source_path', 'published_preview_path',
+          'github_commits', 'publish_environment', 'published_commit_sha',
+          'reviewed_by', 'reviewed_at'
+        ]);
+      }
+
+      function changesServerPublishFields() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'publish_lease_id', 'publish_lease_until', 'published_at',
+          'published_item_id', 'published_source_path', 'published_preview_path',
+          'github_commits', 'publish_environment', 'published_commit_sha',
+          'reviewed_by', 'reviewed_at'
+        ]);
+      }
+
+      // Publishing state and its recovery metadata belong to the server.
+      // Uploading clients can still finish an upload or report its failure.
+      allow read: if isAllowedAdmin();
+      allow create: if isAllowedAdmin()
+        && request.resource.data.status in ['uploading', 'ready_for_review', 'error']
+        && !hasServerPublishFields();
+      allow update: if isAllowedAdmin()
+        && !(resource.data.status in ['publishing', 'published'])
+        && !(request.resource.data.status in ['publishing', 'published'])
+        && !changesServerPublishFields();
+      allow delete: if isAllowedAdmin()
+        && !(resource.data.status in ['publishing', 'published']);
     }
 
     // Everything else is denied by default (no catch-all allow anywhere).

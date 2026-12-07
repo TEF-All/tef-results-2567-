@@ -1,22 +1,10 @@
 /**
- * Publishes a manually entered result and its evidence to GitHub Pages.
- *
- * Uses the GitHub REST "Contents" API directly over `fetch` (Node 20 has a
- * built-in global fetch — no @octokit/rest dependency needed for the ~4
- * file writes this does per publish). The token is read from a Cloud
- * Functions *secret* (see index.js `defineSecret('GITHUB_TOKEN')`) and is
- * never exposed to the admin frontend.
- *
- * This file intentionally only ever touches:
- *   - tef_master_data_<year>.json / .js   (new per-year data, created/updated)
- *   - index.html / tef_results_webapp.html (one status-flip line each, plus
- *     adding the <script> tag for that year's data file the first time)
- * It never writes to tef_master_data.json/.js (year 2567) at all.
+ * Publishes evidence and all public metadata in a single Git commit.
+ * The caller reads its data at expectedHead and rebuilds it after conflicts.
+ * Only the final non-forced ref update makes the release visible to Pages.
  */
-
-const { GITHUB_OWNER, GITHUB_REPO, GITHUB_BRANCH } = require('./schema');
-
-const API_BASE = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents`;
+const { GITHUB_OWNER, GITHUB_REPO, GITHUB_BRANCH, assertPublishTarget } = require('./schema');
+const API_BASE = `https://api.github.com/repos/${encodeURIComponent(GITHUB_OWNER)}/${encodeURIComponent(GITHUB_REPO)}`;
 
 function authHeaders(token) {
   return {
@@ -65,51 +53,46 @@ function githubErrorMessage(status, path, bodyText) {
   return `GitHub API ล้มเหลวที่ ${path} (${status}: ${ghMessage})`;
 }
 
-async function getFile(token, path) {
-  const encodedPath = path.split('/').map(encodeURIComponent).join('/');
-  const res = await fetch(`${API_BASE}/${encodedPath}?ref=${GITHUB_BRANCH}`, {
-    headers: authHeaders(token),
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    const bodyText = await res.text();
-    throw new Error(githubErrorMessage(res.status, path, bodyText));
-  }
-  const json = await res.json();
-  return {
-    sha: json.sha,
-    content: Buffer.from(json.content, 'base64').toString('utf8'),
-  };
+function conflictError() {
+  const error = new Error('GitHub branch changed during publishing; read the latest data and try again');
+  error.code = 'GITHUB_CONFLICT';
+  return error;
 }
 
-async function putFile(token, path, content, message, sha) {
-  // content is either a text string (JSON/JS/HTML we build ourselves) or a
-  // Buffer of raw binary bytes (the original scanned PDF, downloaded as-is
-  // from Firebase Storage). Decoding a binary Buffer as utf8 before
-  // re-encoding to base64 would corrupt it, so Buffers are base64-encoded
-  // directly and only strings go through the utf8 step.
-  const contentBase64 = Buffer.isBuffer(content)
-    ? content.toString('base64')
-    : Buffer.from(content, 'utf8').toString('base64');
-  const body = {
-    message,
-    content: contentBase64,
-    branch: GITHUB_BRANCH,
-  };
-  if (sha) body.sha = sha;
-
-  const encodedPath = path.split('/').map(encodeURIComponent).join('/');
-  const res = await fetch(`${API_BASE}/${encodedPath}`, {
-    method: 'PUT',
-    headers: { ...authHeaders(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+async function githubRequest(token, path, { method = 'GET', body, missing = false, refUpdate = false } = {}) {
+  assertPublishTarget();
+  const response = await fetch(`${API_BASE}/${path}`, {
+    method,
+    headers: { ...authHeaders(token), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (!res.ok) {
-    const bodyText = await res.text();
-    throw new Error(githubErrorMessage(res.status, path, bodyText));
+  if (missing && response.status === 404) return null;
+  if (!response.ok) {
+    const responseText = await response.text();
+    if (refUpdate && (response.status === 409 || response.status === 422)) throw conflictError();
+    const error = new Error(githubErrorMessage(response.status, path, responseText));
+    error.status = response.status;
+    throw error;
   }
-  const json = await res.json();
-  return json.commit?.sha;
+  return response.json();
+}
+
+async function getBranchHead(token) {
+  const branch = GITHUB_BRANCH.split('/').map(encodeURIComponent).join('/');
+  const reference = await githubRequest(token, `git/ref/heads/${branch}`);
+  return reference.object.sha;
+}
+
+async function getFile(token, path, ref = GITHUB_BRANCH) {
+  const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+  let file = await githubRequest(token, `contents/${encodedPath}?ref=${encodeURIComponent(ref)}`, { missing: true });
+  if (!file) return null;
+  // The Contents API omits inline content above 1 MB. Read its immutable blob.
+  if (file.encoding === 'none' && file.sha) file = await githubRequest(token, `git/blobs/${file.sha}`);
+  if (file.encoding !== 'base64' || typeof file.content !== 'string') {
+    throw new Error(`GitHub did not return readable file content for ${path}`);
+  }
+  return { sha: file.sha, content: Buffer.from(file.content, 'base64').toString('utf8') };
 }
 
 function buildPerYearJson(year, summary, events) {
@@ -156,75 +139,63 @@ function ensureDataScriptTag(htmlSource, year) {
 }
 
 /**
- * @param {string} token GitHub token from the GITHUB_TOKEN secret
- * @param {string} year e.g. "2568"
- * @param {object} summary { total_items, total_entries }
- * @param {Array} events events array in the schema's per-year format
- * @param {string} commitMessageSuffix free text, e.g. the draft id / event name
- * @param {Array<{path:string,content:Buffer}>} [binaryFiles] PDF and selected-page JPEG
- * @returns {Promise<{commits: Record<string,string>}>}
+ * expectedHead is the immutable commit used to read and merge the year's data.
+ * A conflict must be retried by the caller with a freshly read snapshot.
  */
-async function publishYearToGithub(token, { year, summary, events, commitMessageSuffix, binaryFiles = [] }) {
+async function publishYearToGithub(token, {
+  year, summary, events, commitMessageSuffix, binaryFiles = [], expectedHead,
+}) {
+  assertPublishTarget();
+  if (!/^[a-f0-9]{40,64}$/i.test(expectedHead || '')) {
+    throw new Error('Publishing requires the commit SHA used to read the result data');
+  }
+  if (!/^25\d{2}$/.test(String(year)) || Number(year) <= 2567) {
+    throw new Error('Publishing supports Buddhist years after 2567; archived 2567 data is read-only');
+  }
+  if (await getBranchHead(token) !== expectedHead) throw conflictError();
+
   const jsonPath = `tef_master_data_${year}.json`;
   const jsPath = `tef_master_data_${year}.js`;
   const jsonString = buildPerYearJson(year, summary, events);
-  const jsString = buildPerYearJs(year, jsonString);
-
-  const commits = {};
-
-  // Publish evidence before its metadata so a public record never points to
-  // a missing source document or preview image.
-  for (const file of binaryFiles) {
-    const existingBinary = await getFile(token, file.path);
-    commits[file.path] = await putFile(
-      token,
-      file.path,
-      file.content,
-      `Add result evidence (${commitMessageSuffix})`,
-      existingBinary?.sha
-    );
-  }
-
-  const existingJson = await getFile(token, jsonPath);
-  commits[jsonPath] = await putFile(
-    token,
-    jsonPath,
-    jsonString,
-    `Publish ${year} results data (${commitMessageSuffix})`,
-    existingJson?.sha
-  );
-
-  const existingJs = await getFile(token, jsPath);
-  commits[jsPath] = await putFile(
-    token,
-    jsPath,
-    jsString,
-    `Publish ${year} results data JS wrapper (${commitMessageSuffix})`,
-    existingJs?.sha
-  );
-
+  const files = [
+    ...binaryFiles,
+    { path: jsonPath, content: jsonString },
+    { path: jsPath, content: buildPerYearJs(year, jsonString) },
+  ];
   for (const htmlPath of ['index.html', 'tef_results_webapp.html']) {
-    const existing = await getFile(token, htmlPath);
-    if (!existing) {
-      throw new Error(`Expected ${htmlPath} to already exist in the repo — refusing to create it fresh.`);
-    }
-    let updated = ensureDataScriptTag(existing.content, year);
-    updated = flipYearStatus(updated, year);
-    if (updated === existing.content) {
-      // Nothing changed (year was already available + tag already present) —
-      // skip the commit entirely rather than writing a no-op commit.
-      continue;
-    }
-    commits[htmlPath] = await putFile(
-      token,
-      htmlPath,
-      updated,
-      `Mark ${year} as available in TEF_YEARS_CONFIG (${commitMessageSuffix})`,
-      existing.sha
-    );
+    const existing = await getFile(token, htmlPath, expectedHead);
+    if (!existing) throw new Error(`Expected ${htmlPath} to exist in the publishing snapshot`);
+    const updated = flipYearStatus(ensureDataScriptTag(existing.content, year), year);
+    if (updated !== existing.content) files.push({ path: htmlPath, content: updated });
   }
 
-  return { commits };
+  // Git objects are invisible to the public branch until its ref moves below.
+  const parent = await githubRequest(token, `git/commits/${expectedHead}`);
+  const treeEntries = [];
+  for (const file of files) {
+    const content = Buffer.isBuffer(file.content) ? file.content : Buffer.from(file.content, 'utf8');
+    const blob = await githubRequest(token, 'git/blobs', {
+      method: 'POST', body: { content: content.toString('base64'), encoding: 'base64' },
+    });
+    treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blob.sha });
+  }
+  const tree = await githubRequest(token, 'git/trees', {
+    method: 'POST', body: { base_tree: parent.tree.sha, tree: treeEntries },
+  });
+  const commit = await githubRequest(token, 'git/commits', {
+    method: 'POST',
+    body: {
+      message: `Publish ${year} results and evidence (${commitMessageSuffix})`,
+      tree: tree.sha,
+      parents: [expectedHead],
+    },
+  });
+  if (await getBranchHead(token) !== expectedHead) throw conflictError();
+  const branch = GITHUB_BRANCH.split('/').map(encodeURIComponent).join('/');
+  await githubRequest(token, `git/refs/heads/${branch}`, {
+    method: 'PATCH', body: { sha: commit.sha, force: false }, refUpdate: true,
+  });
+  return { commitSha: commit.sha, commits: Object.fromEntries(files.map((file) => [file.path, commit.sha])) };
 }
 
-module.exports = { publishYearToGithub, getFile, putFile, flipYearStatus, ensureDataScriptTag };
+module.exports = { publishYearToGithub, getBranchHead, getFile, flipYearStatus, ensureDataScriptTag };

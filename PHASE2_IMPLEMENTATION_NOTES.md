@@ -57,3 +57,69 @@ firebase deploy --only functions,hosting,firestore:rules,storage --force
 ```
 
 ต้องมี `GITHUB_TOKEN` secret เดิมที่มีสิทธิ์ Contents: read/write ใน repository `TEF-All/tef-results-2567-`
+
+## Publication reliability and isolated testing
+
+The callable now publishes the original evidence, preview, yearly JSON/JS and
+HTML changes in one Git commit. A non-fast-forward branch update rebuilds from
+the latest snapshot, with at most three attempts. A draft ID is retained in the
+published record, so a retry after a lost response reconciles the existing
+record. Draft content is locked while publishing. The server owns publication
+status and a four-minute lease, longer than the callable's three-minute timeout.
+
+GitHub acceptance is distinct from a completed Pages deployment. The Admin
+success message requests a public-page check after Pages updates.
+
+Server configuration is read from environment variables, never from a callable
+request:
+
+- `TEF_PUBLISH_ENVIRONMENT`: `production`, `test`, `staging` or `development`.
+- `TEF_GITHUB_OWNER`, `TEF_GITHUB_REPO`, `TEF_GITHUB_BRANCH`: target repository.
+- Production project `tef-result` retains its existing default target.
+- Emulators and Firebase projects other than `tef-result` require all three
+  target variables and reject the production repository's `main` branch,
+  including when the environment was explicitly labelled production.
+
+For integration testing use a separate Firebase project, Storage bucket, GitHub
+token scoped to the test destination, and a test repository or branch. Configure
+the test viewer to load its own published data. Production data for 2567 remains
+an archive and is rejected by this callable.
+
+Run `npm ci`, `npm run lint` and `npm test` inside `functions/`.
+The tests simulate lost GitHub responses, Firestore finalization failure,
+concurrent drafts, immutable snapshot conflicts and protected test targets.
+They use synthetic records and mock GitHub, and do not publish results.
+
+Deploy Hosting, Functions and Firestore rules as a coordinated release.
+The updated Admin delegates status changes to the callable, and the updated
+rules reserve publishing metadata for the server. Verify login, draft saving,
+test publication, viewer evidence and printing in the isolated environment
+before a production rollout.
+
+## Search, review metadata and continued entry
+
+The public search normalizes Unicode and repeated whitespace, while preserving
+the source spelling in displayed results. Load more shows another 300 matching
+rows. The print action identifies its scope as the displayed rows, while CSV
+includes all matching records for the selected year and filters. Changing the
+year, query or filters clears previously selected evidence.
+
+Public review status is read from published entry metadata. Local browser
+confirmation is no longer treated as an official review. Existing
+`reviewed` flags are displayed as published, `manually_entered` identifies manual
+entry, and missing review metadata remains unspecified. A new confirmed publish
+sets `review_status` and `reviewed_at` on the public record. Reviewer UID stays in
+Firestore. Manual official values are displayed as entered, without adding a
+percent sign or deriving a pass status from the sport.
+
+The Admin loads recent drafts in pages of 40. Search, filters and duplicate
+warnings describe the loaded scope. Selecting another draft with unsaved edits
+asks whether to discard them. Continued entry retains the PDF, event and class,
+but clears personal fields and the highlight, so each athlete requires a new
+box. Firestore's ordered query includes documents with `created_at`; older
+documents without that field require a separate archive inventory.
+
+The standalone rules suite is `functions/test/firestoreRules.integration.cjs`.
+It requires `firebase` and `@firebase/rules-unit-testing`, a local emulator on
+127.0.0.1 and project `demo-tef-test`. It is separate from the ordinary unit
+test command so running `npm test` does not require an emulator.

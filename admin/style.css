@@ -230,3 +230,19 @@ label input:focus, label select:focus { outline: 3px solid rgba(23, 108, 76, 0.1
   .review-actions, .review-actions .btn { width: 100%; }
   .pdf-toolbar { justify-content: center; }
 }
+
+.editing-notice {
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid var(--gold);
+  border-radius: 12px;
+  background: #fff8e9;
+}
+.editing-notice p { margin-bottom: 10px; }
+
+.checkbox-label { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; }
+.checkbox-label input { width: 20px; min-height: 20px; flex: 0 0 20px; margin: 2px 0 0; }
+.duplicate-warning { padding: 12px; border: 1px solid var(--gold); border-radius: 10px; background: #fff8e9; color: #724b00; }
+.draft-filters label { margin-bottom: 10px; }
+.draft-list li[tabindex] { cursor: pointer; }
+.draft-list li[tabindex]:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
